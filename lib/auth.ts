@@ -9,7 +9,10 @@ export const COOKIE_NAME = "m_routine_session";
 const SESSION_EXPIRY = "30d";
 
 function getSecretKey(): Uint8Array {
-  const secret = process.env.SESSION_SECRET || "m_routine_fallback_secret_must_be_32_chars_long!!";
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 16) {
+    throw new Error("SESSION_SECRET environment variable must be set (minimum 16 characters)");
+  }
   return new TextEncoder().encode(secret);
 }
 
@@ -40,8 +43,7 @@ export async function isUserAuthenticated(): Promise<boolean> {
 }
 
 /**
- * Retrieves the custom PIN hash from the database settings table if set,
- * or returns null if relying on environment variables.
+ * Retrieves the custom PIN hash from the database settings table if set.
  */
 export async function getCustomPinHashFromDb(): Promise<string | null> {
   try {
@@ -52,61 +54,61 @@ export async function getCustomPinHashFromDb(): Promise<string | null> {
       .limit(1);
 
     if (row?.value && typeof row.value === "object" && "hash" in (row.value as any)) {
-      return (row.value as any).hash;
+      return String((row.value as any).hash);
     }
-  } catch (err) {
-    console.error("Error checking custom PIN hash in DB:", err);
+  } catch {
+    console.error("Error checking custom PIN hash in DB");
   }
   return null;
 }
 
 /**
- * Verifies if the provided PIN is valid against the DB hash or ENV hash/PIN
+ * Verifies if the provided PIN is valid.
+ * - If a custom bcrypt hash exists in the DB, ONLY that hash is accepted (changing PIN invalidates old ENV PIN).
+ * - Otherwise checks APP_PIN_HASH (bcrypt).
+ * - Plaintext APP_PIN is only accepted as a legacy local dev fallback when no hash is configured.
+ * - No hardcoded fallback PIN or hash exists.
  */
 export async function verifyPin(pin: string): Promise<boolean> {
-  // 1. Check if database has a custom changed PIN
+  if (!pin || typeof pin !== "string") return false;
+
+  // 1. Custom PIN hash in DB takes absolute precedence
   const dbHash = await getCustomPinHashFromDb();
   if (dbHash) {
+    if (!dbHash.startsWith("$2")) return false;
     try {
-      const match = await bcrypt.compare(pin, dbHash);
-      if (match) return true;
+      return await bcrypt.compare(pin, dbHash);
     } catch {
-      if (pin === dbHash) return true;
+      return false;
     }
   }
 
-  // 2. Direct plain PIN in ENV (e.g. APP_PIN=1234)
-  if (process.env.APP_PIN && process.env.APP_PIN === pin) {
-    return true;
-  }
-
-  // 3. Bcrypt hash in ENV
+  // 2. Bcrypt hash in ENV
   let hash = process.env.APP_PIN_HASH;
   if (hash) {
     if (hash.startsWith("\\$")) {
       hash = hash.replace(/\\\$/g, "$");
     }
-    if (!hash.startsWith("$2") && hash.includes("MoYL95NaFChTVGu")) {
-      hash = "$2a$10$Y1AJAX3I13yIYEYBJDY7IOrE42d5mqg6buXuw/MoYL95NaFChTVGu";
-    }
-
-    try {
-      const isValid = await bcrypt.compare(pin, hash);
-      if (isValid) return true;
-    } catch {
-      if (pin === hash) return true;
+    if (hash.startsWith("$2")) {
+      try {
+        return await bcrypt.compare(pin, hash);
+      } catch {
+        return false;
+      }
     }
   }
 
-  // 4. Fallback for default PIN 1234 if no custom hash exists in DB or ENV
-  if (!dbHash && !hash && !process.env.APP_PIN && pin === "1234") {
-    return true;
+  // 3. Legacy ENV fallback only when no bcrypt hash is set
+  if (process.env.APP_PIN && process.env.NODE_ENV !== "production") {
+    return process.env.APP_PIN === pin;
   }
 
   return false;
 }
 
-export async function verifyPinAndCreateSession(pin: string): Promise<{ success: boolean; error?: string }> {
+export async function verifyPinAndCreateSession(
+  pin: string
+): Promise<{ success: boolean; error?: string }> {
   const isValid = await verifyPin(pin);
   if (!isValid) {
     return { success: false, error: "Invalid PIN. Try again." };

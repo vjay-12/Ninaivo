@@ -9,10 +9,37 @@ import {
   foodLogs,
   settings,
 } from "@/db/schema";
+import { z } from "zod";
 import { isUserAuthenticated } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { eq, and, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
+
+const MAX_PUSH_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_OUTBOX_BATCH = 200;
+const MAX_DELETES_PER_BATCH = 25;
+
+const OutboxEntrySchema = z.object({
+  id: z.number().int(),
+  uuid: z.string().min(1).max(128),
+  table: z.enum([
+    "items",
+    "daily_logs",
+    "upcoming_items",
+    "upcoming_completions",
+    "food_items",
+    "food_logs",
+    "settings",
+  ]),
+  action: z.enum(["insert", "update", "delete"]),
+  record: z.record(z.string(), z.any()),
+  timestamp: z.number().finite(),
+});
+
+const PushBodySchema = z.object({
+  outbox: z.array(OutboxEntrySchema).max(MAX_OUTBOX_BATCH),
+});
 
 interface OutboxPushItem {
   id: number;
@@ -29,16 +56,53 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let body: { outbox: OutboxPushItem[] };
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const { success: rateOk } = checkRateLimit(`sync-push-${ip}`, 60, 60000);
+  if (!rateOk) {
+    return NextResponse.json({ error: "Too many sync push requests" }, { status: 429 });
+  }
+
+  const contentLength = Number(req.headers.get("content-length") || 0);
+  if (contentLength > MAX_PUSH_BYTES) {
+    return NextResponse.json({ error: "Sync payload too large (max 2 MB)" }, { status: 413 });
+  }
+
+  let rawText: string;
   try {
-    body = await req.json();
+    rawText = await req.text();
+  } catch {
+    return NextResponse.json({ error: "Failed to read request body" }, { status: 400 });
+  }
+  if (rawText.length > MAX_PUSH_BYTES) {
+    return NextResponse.json({ error: "Sync payload too large (max 2 MB)" }, { status: 413 });
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = JSON.parse(rawText);
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const { outbox } = body;
-  if (!Array.isArray(outbox)) {
-    return NextResponse.json({ error: "outbox must be an array" }, { status: 400 });
+  const parsed = PushBodySchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid sync push payload" },
+      { status: 400 }
+    );
+  }
+
+  const { outbox } = parsed.data as { outbox: OutboxPushItem[] };
+
+  // Bulk wipe guard: reject suspicious batch deletes (>25 tombstones in a single request)
+  const deleteCount = outbox.filter(
+    (e) => e.action === "delete" || Boolean(e.record?.deletedAt)
+  ).length;
+  if (deleteCount > MAX_DELETES_PER_BATCH) {
+    return NextResponse.json(
+      { error: `Refused bulk delete of ${deleteCount} records (limit ${MAX_DELETES_PER_BATCH} per sync batch).` },
+      { status: 400 }
+    );
   }
 
   const processedIds: number[] = [];
@@ -324,8 +388,18 @@ export async function POST(req: Request) {
               });
           }
         } else if (table === "settings") {
-          const key = record.key;
-          if (key) {
+          const key = String(record.key || "");
+          const keyLower = key.toLowerCase();
+          // Never allow overwriting auth/PIN/secret settings via sync push
+          if (
+            key &&
+            !keyLower.includes("pin") &&
+            !keyLower.includes("secret") &&
+            !keyLower.includes("hash") &&
+            !keyLower.includes("token") &&
+            !keyLower.includes("password") &&
+            !keyLower.includes("auth")
+          ) {
             await tx
               .insert(settings)
               .values({

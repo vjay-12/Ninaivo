@@ -26,6 +26,7 @@ import { useRouter } from "next/navigation";
 import { syncEngine, type SyncStatus } from "@/lib/sync";
 import { getRecycleBinCount } from "@/app/actions/bin";
 import RecycleBinModal from "@/components/RecycleBinModal";
+import NotificationsSection from "@/components/NotificationsSection";
 import { checkStoragePersistence, requestStoragePersistence, saveLocalSnapshot } from "@/lib/storage";
 
 interface SettingsViewProps {
@@ -393,7 +394,10 @@ export default function SettingsView({ initialSettings, initialBinCount = 0 }: S
         </p>
       </div>
 
-      {/* 1. Change Security PIN */}
+      {/* 1. Notifications (Web Push) */}
+      <NotificationsSection />
+
+      {/* 2. Change Security PIN */}
       <div className="p-5 sm:p-6 rounded-2xl bg-[#111216] border border-white/10 shadow-xl space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

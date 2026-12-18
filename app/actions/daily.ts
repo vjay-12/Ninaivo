@@ -7,6 +7,8 @@ import { isUserAuthenticated } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 
 export async function getDailyItems() {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   return await db
     .select()
     .from(items)

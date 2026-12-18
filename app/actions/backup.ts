@@ -222,8 +222,9 @@ export async function restoreDatabaseData(
 
   try {
     await db.transaction(async (tx) => {
-      // 1. If 'replace' mode, wipe existing user tables
+      // 1. If 'replace' mode, explicitly allow purge inside this transaction before wiping user tables
       if (mode === "replace") {
+        await tx.execute(sql`SET LOCAL app.allow_purge = 'on'`);
         await tx.delete(foodLogs);
         await tx.delete(foodItems);
         await tx.delete(upcomingCompletions);

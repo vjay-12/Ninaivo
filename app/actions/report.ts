@@ -16,6 +16,8 @@ import { isUserAuthenticated } from "@/lib/auth";
 import { asc } from "drizzle-orm";
 
 export async function getReportData(range: ReportRange = "month") {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   return await computeReport(range);
 }
 

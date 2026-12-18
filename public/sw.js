@@ -1,5 +1,5 @@
-// Ninaivo Service Worker with Offline App Shell and Audio 206 Range Caching
-const CACHE_NAME = "ninaivo-v2";
+// Ninaivo Service Worker: Offline App Shell, Audio 206 Range Caching, and Web Push Notifications
+const CACHE_NAME = "ninaivo-v3";
 
 const SHELL_ASSETS = [
   "/",
@@ -7,11 +7,13 @@ const SHELL_ASSETS = [
   "/today",
   "/daily",
   "/upcoming",
+  "/diet",
   "/report",
   "/settings",
   "/manifest.webmanifest",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/badge-96.png",
   "/icons/icon.svg",
   "/apple-touch-icon.png",
   "/audio/ninaivo-theme.mp3",
@@ -21,7 +23,6 @@ const SHELL_ASSETS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      // Cache assets individually so failure of one does not abort the rest
       for (const asset of SHELL_ASSETS) {
         try {
           const res = await fetch(asset, { cache: "reload" });
@@ -56,14 +57,12 @@ self.addEventListener("activate", (event) => {
 // Helper: Handle 206 Partial Content Range requests for audio from cache
 async function handleAudioRangeRequest(request) {
   const cache = await caches.open(CACHE_NAME);
-  // Match audio file by clean pathname
   const url = new URL(request.url);
   let cachedResponse = await cache.match(url.pathname);
   if (!cachedResponse) {
     cachedResponse = await cache.match("/audio/ninaivo-theme.mp3");
   }
 
-  // If not yet in cache, fetch and store
   if (!cachedResponse) {
     try {
       const netRes = await fetch(url.pathname);
@@ -72,7 +71,6 @@ async function handleAudioRangeRequest(request) {
         cachedResponse = netRes;
       }
     } catch {
-      // If offline and not in cache, return 404
       return new Response("Audio not cached offline", { status: 404 });
     }
   }
@@ -82,7 +80,6 @@ async function handleAudioRangeRequest(request) {
     return cachedResponse;
   }
 
-  // Parse Range: bytes=start-end
   const arrayBuffer = await cachedResponse.clone().arrayBuffer();
   const total = arrayBuffer.byteLength;
   const parts = rangeHeader.replace(/bytes=/, "").split("-");
@@ -117,8 +114,13 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Skip sync endpoints and Next.js server action POSTs/component payloads
-  if (url.pathname.startsWith("/api/sync") || url.pathname.startsWith("/api/backup")) {
+  // Skip dynamic API endpoints
+  if (
+    url.pathname.startsWith("/api/sync") ||
+    url.pathname.startsWith("/api/backup") ||
+    url.pathname.startsWith("/api/push") ||
+    url.pathname.startsWith("/api/cron")
+  ) {
     return;
   }
 
@@ -143,14 +145,13 @@ self.addEventListener("fetch", (event) => {
           const cache = await caches.open(CACHE_NAME);
           const cached = await cache.match(request);
           if (cached) return cached;
-          // Fallbacks
           return (await cache.match("/today")) || (await cache.match("/login")) || Response.error();
         })
     );
     return;
   }
 
-  // Static Assets: Next.js bundles, CSS, fonts, images (Stale-while-revalidate / cache-first)
+  // Static Assets: Next.js bundles, CSS, fonts, images
   if (
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
@@ -188,5 +189,133 @@ self.addEventListener("fetch", (event) => {
         return response;
       })
       .catch(() => caches.match(request))
+  );
+});
+
+// 4. Web Push Event Handler
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "Ninaivo reminder",
+    body: "You have a reminder due.",
+    tag: "ninaivo-reminder",
+    url: "/upcoming",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/badge-96.png",
+    kind: "due",
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  const isReminder = payload.kind !== "test" && (payload.itemId || payload.itemUuid);
+
+  const options = {
+    body: payload.body,
+    icon: payload.icon || "/icons/icon-192.png",
+    badge: payload.badge || "/icons/badge-96.png",
+    tag: payload.tag || "ninaivo-reminder",
+    renotify: true,
+    requireInteraction: payload.kind === "due",
+    vibrate: [150, 80, 150],
+    data: {
+      url: payload.url || "/upcoming",
+      itemId: payload.itemId || null,
+      itemUuid: payload.itemUuid || null,
+      kind: payload.kind || "due",
+    },
+    actions: isReminder
+      ? [
+          { action: "done", title: "Done" },
+          { action: "snooze_1h", title: "Snooze 1h" },
+        ]
+      : [],
+  };
+
+  event.waitUntil(
+    self.registration.showNotification(payload.title, options).then(async () => {
+      // Notify any open app window so it can suppress duplicate in-app banner
+      const clientsList = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+      for (const client of clientsList) {
+        client.postMessage({
+          type: "PUSH_RECEIVED",
+          itemUuid: payload.itemUuid || null,
+          itemId: payload.itemId || null,
+        });
+      }
+    })
+  );
+});
+
+// 5. Notification Click & Action Buttons Handler
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+
+  const data = event.notification.data || {};
+  const action = event.action;
+
+  if ((action === "done" || action === "snooze_1h") && (data.itemId || data.itemUuid)) {
+    event.waitUntil(
+      fetch("/api/push/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          itemId: data.itemId || undefined,
+          itemUuid: data.itemUuid || undefined,
+          action,
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            // If session expired or failed, open the app so user can act there
+            await self.clients.openWindow(data.url || "/upcoming");
+            return;
+          }
+          const clientsList = await self.clients.matchAll({
+            type: "window",
+            includeUncontrolled: true,
+          });
+          for (const client of clientsList) {
+            client.postMessage({
+              type: "REMINDER_ACTION_DONE",
+              itemUuid: data.itemUuid || null,
+              action,
+            });
+          }
+        })
+        .catch(async () => {
+          await self.clients.openWindow(data.url || "/upcoming");
+        })
+    );
+    return;
+  }
+
+  const targetUrl = new URL(data.url || "/upcoming", self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((clientsList) => {
+        for (const client of clientsList) {
+          if (client.url.startsWith(self.location.origin) && "focus" in client) {
+            if ("navigate" in client) {
+              return client.navigate(targetUrl).then((c) => (c ? c.focus() : client.focus()));
+            }
+            return client.focus();
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+      })
   );
 });

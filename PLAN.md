@@ -334,16 +334,42 @@ Set these in `.env.local` for development and in the Vercel project settings for
 
 ## 11. Database & Schema State (Singapore Region)
 
-Active Neon Database: `orange-shadow-20580025` in `aws-ap-southeast-1` (Singapore).
+Active Neon Database: `neondb` inside Neon project `orange-shadow-20580025` in `aws-ap-southeast-1` (Singapore, Postgres 18).
+(Note: a stale copy named `ninaivo` from 2026-11-01 also exists in the same project and is unused.)
 - `items`: Daily checklist and daily diet targets with `type`, `target_count`, `active`, `deleted_at`.
 - `daily_logs`: Upserted log per item per date with `count`, `done`, `deleted_at`.
-- `upcoming_items`: Meetings, reminders, todos with `due_at`, `end_at`, `has_time`, `repeat`, `snoozed_until`, `deleted_at`.
+- `upcoming_items`: Meetings, reminders, todos with `due_at`, `end_at`, `has_time`, `repeat`, `snoozed_until`, `is_test`, `test_run_id`, `deleted_at`.
 - `upcoming_completions`: Completion records for repeating upcoming items.
 - `food_items`: Freeform meals/foods with `category`, `note`, `deleted_at`.
 - `food_logs`: Daily food logs with `food_id`, `log_date`, `count`, `deleted_at`.
-- `settings`: Key-value settings with auto-clean bin configuration, last backup timestamps.
+- `push_subscriptions`: Web Push subscriptions per device (`endpoint`, `p256dh`, `auth`, `device_label`, `last_success_at`, `failure_count`).
+- `reminder_notifications`: Idempotent dedup log keyed by `(item_uuid, occurrence_at, kind)` so no reminder is sent twice and repeats/snoozes get new keys.
+- `settings`: Key-value settings (`auto_clean_bin`, `last_backup_at`, `notify_10min_before`, `app_pin_hash`).
 
-## 12. Deployment Steps (Neon + Vercel)
+## 12. Push Notifications Architecture
+
+- **Protocol:** Standard Web Push with VAPID keys (`web-push`). Server keys: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (served at runtime via authenticated `GET /api/push/subscribe`; private key never leaves the server).
+- **Service Worker (`public/sw.js`):**
+  - Handles `push` events and displays notifications with `/icons/icon-192.png`, monochrome `/icons/badge-96.png`, unique `tag` per reminder, and `Done` / `Snooze 1h` actions.
+  - Handles `notificationclick`: actions call authenticated `POST /api/push/action`; body tap opens/focuses `/upcoming?expand=<uuid>`.
+  - Broadcasts `PUSH_RECEIVED` to open windows so `InAppReminderBanner` never duplicates an already-delivered push.
+- **Scheduler (`POST` / `GET /api/cron/send-reminders`):**
+  - Protected by `Authorization: Bearer <CRON_SECRET>` using constant-time `crypto.timingSafeEqual`.
+  - Queries timed reminders due in the last 15 min (plus optional 10-min pre-reminder when `notify_10min_before` is enabled). Skips done, deleted, no-date, and all-day items.
+  - Automatically removes expired subscriptions returning HTTP 404/410.
+  - **External Trigger:** Configure **cron-job.org** (free, 1-minute resolution) to `POST https://<domain>/api/cron/send-reminders`. Fallback triggers: `.github/workflows/send-reminders.yml` (every 5 min) and `vercel.json` daily cron (`0 3 * * *`).
+- **Offline Interaction:** Reminders created/edited/snoozed with a time call `syncEngine.queueLocalWrite(..., { immediate: true })` so they sync immediately instead of waiting for the 2-second debounce. True offline reminders only notify once synced to the server.
+- **iOS Note:** Web Push on iOS requires installing Ninaivo to the Home Screen on iOS 16.4+.
+
+## 13. Security Layer & No-Delete Protections
+
+- **Auth & Sessions:** `SESSION_SECRET` required (no hardcoded fallback); no default PIN or hardcoded bcrypt hash. Custom DB PIN hash overrides ENV PIN completely. Login (`app/actions/auth.ts`) locked out after 5 failed attempts per IP (15-min window). All API routes and Server Action reads/writes check `isUserAuthenticated()` (except cron which checks `CRON_SECRET`). Cookies are `httpOnly`, `sameSite=lax`, `secure` in production, 30-day expiry.
+- **Validation & Limits:** Zod schemas on all push/sync/backup inputs, parameterized Drizzle queries only, 2 MB / 200-entry limit on `/api/sync/push`, max 25 tombstones per push batch (bulk-wipe protection). Secrets and PIN hashes are stripped from Settings reads, exports, and sync pull/push.
+- **Security Headers (`vercel.json`):** CSP, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, HSTS, `Permissions-Policy`.
+- **Database No-Delete Trigger:** `trg_prevent_hard_delete` (`BEFORE DELETE`) on `items`, `daily_logs`, `upcoming_items`, `upcoming_completions`, `food_items`, and `food_logs` blocks any plain `DELETE` unless `SET LOCAL app.allow_purge = 'on'` is executed inside an explicit transaction (`permanentDeleteBinItem`, `emptyBin`, and confirmed backup `replace` mode only). Soft deletes (`UPDATE ... SET deleted_at = now()`) remain allowed everywhere.
+- **Neon PITR:** `history_retention_seconds = 21600` (6 hours).
+
+## 14. Deployment Steps (Neon + Vercel)
 
 1. Create a Neon project and copy the **pooled** connection string.
 2. Push the code to GitHub.

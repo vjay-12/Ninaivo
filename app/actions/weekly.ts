@@ -17,6 +17,8 @@ export interface WeeklyDayData {
 }
 
 export async function getWeeklyViewData(selectedDateStr?: string) {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   const today = getTodayDateString();
   const selectedDate = selectedDateStr || today;
   const weekDays = getWeekDays(selectedDate);
@@ -146,10 +148,7 @@ export async function deleteWeeklyTask(id: number) {
   const auth = await isUserAuthenticated();
   if (!auth) throw new Error("Unauthorized");
 
-  await db.delete(weeklyTasks).where(eq(weeklyTasks.id, id));
-
-  revalidatePath("/weekly");
-  revalidatePath("/today");
-  return { success: true };
+  // Hard deletes are forbidden on legacy endpoints
+  throw new Error("Legacy delete is disabled. Use the Upcoming tab to move items to Recycle bin.");
 }
 

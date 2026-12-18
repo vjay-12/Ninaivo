@@ -224,13 +224,21 @@ export async function permanentDeleteBinItem(
   const auth = await isUserAuthenticated();
   if (!auth) throw new Error("Unauthorized");
 
-  if (sourceTable === "items") {
-    await db.delete(items).where(eq(items.id, id));
-  } else if (sourceTable === "upcoming_items") {
-    await db.delete(upcomingItems).where(eq(upcomingItems.id, id));
-  } else if (sourceTable === "food_items") {
-    await db.delete(foodItems).where(eq(foodItems.id, id));
-  }
+  // Explicit purge: enable session guard flag inside a transaction AND restrict to already soft-deleted rows
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL app.allow_purge = 'on'`);
+    if (sourceTable === "items") {
+      await tx.delete(items).where(and(eq(items.id, id), isNotNull(items.deletedAt)));
+    } else if (sourceTable === "upcoming_items") {
+      await tx
+        .delete(upcomingItems)
+        .where(and(eq(upcomingItems.id, id), isNotNull(upcomingItems.deletedAt)));
+    } else if (sourceTable === "food_items") {
+      await tx
+        .delete(foodItems)
+        .where(and(eq(foodItems.id, id), isNotNull(foodItems.deletedAt)));
+    }
+  });
 
   revalidatePath("/settings");
   return { success: true };
@@ -240,9 +248,13 @@ export async function emptyBin() {
   const auth = await isUserAuthenticated();
   if (!auth) throw new Error("Unauthorized");
 
-  await db.delete(items).where(isNotNull(items.deletedAt));
-  await db.delete(upcomingItems).where(isNotNull(upcomingItems.deletedAt));
-  await db.delete(foodItems).where(isNotNull(foodItems.deletedAt));
+  // Explicit purge: enable session guard flag inside a transaction
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL app.allow_purge = 'on'`);
+    await tx.delete(items).where(isNotNull(items.deletedAt));
+    await tx.delete(upcomingItems).where(isNotNull(upcomingItems.deletedAt));
+    await tx.delete(foodItems).where(isNotNull(foodItems.deletedAt));
+  });
 
   revalidatePath("/settings");
   return { success: true };

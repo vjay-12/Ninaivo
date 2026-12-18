@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import ProgressRing from "@/components/ProgressRing";
 import CheckRow from "@/components/CheckRow";
 import CounterPips from "@/components/CounterPips";
@@ -37,6 +37,43 @@ export default function TodayDashboard({
   const [diet, setDiet] = useState(initialDiet);
   const [weekly, setWeekly] = useState(initialWeekly);
   const [futureReminders, setFutureReminders] = useState(initialReminders);
+  const [pushedItemIds, setPushedItemIds] = useState<Set<number>>(new Set());
+
+  // Suppress duplicate in-app banners for reminders already delivered via Web Push
+  useEffect(() => {
+    let active = true;
+    fetch("/api/push/recent")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !Array.isArray(d?.notified)) return;
+        const ids = new Set<number>();
+        for (const n of d.notified) {
+          if (typeof n.itemId === "number") ids.add(n.itemId);
+        }
+        if (ids.size > 0) setPushedItemIds(ids);
+      })
+      .catch(() => {});
+
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      const onMessage = (event: MessageEvent) => {
+        if (event.data?.type === "PUSH_RECEIVED" && typeof event.data.itemId === "number") {
+          setPushedItemIds((prev) => {
+            const next = new Set(prev);
+            next.add(event.data.itemId);
+            return next;
+          });
+        }
+      };
+      navigator.serviceWorker.addEventListener("message", onMessage);
+      return () => {
+        active = false;
+        navigator.serviceWorker.removeEventListener("message", onMessage);
+      };
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Calculate totals
   const totalItems = checklist.length + diet.length + futureReminders.length;
@@ -150,11 +187,15 @@ export default function TodayDashboard({
         type: "weekly" as const,
       })),
     ...futureReminders
-      .filter((r) => !r.doneAt)
+      .filter((r) => !r.doneAt && !pushedItemIds.has(r.id))
       .map((r) => ({
         id: `future-${r.id}`,
         title: r.title,
-        time: new Date(r.dueAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        time: new Date(r.dueAt).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: "Asia/Kolkata",
+        }),
         type: "future" as const,
       })),
   ];

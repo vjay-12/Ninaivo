@@ -4,7 +4,10 @@ import * as dotenv from "dotenv";
 
 dotenv.config({ path: ".env.local" });
 
-const SESSION_SECRET = process.env.SESSION_SECRET || "m_routine_fallback_secret_must_be_32_chars_long!!";
+const SESSION_SECRET = process.env.SESSION_SECRET;
+if (!SESSION_SECRET) {
+  throw new Error("SESSION_SECRET must be set in .env.local to run E2E tests");
+}
 
 async function createAuthCookie() {
   const secret = new TextEncoder().encode(SESSION_SECRET);
@@ -75,6 +78,11 @@ test.describe("Ninaivo Mobile E2E Tests", () => {
   test("Settings tab displays Recycle bin and offline storage status", async ({ page }) => {
     await page.goto("/settings");
     await page.waitForLoadState("domcontentloaded");
+
+    await expect(page.getByRole("heading", { name: /Notifications/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Enable notifications/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Send test notification/i })).toBeVisible();
+    await expect(page.getByText(/Also remind me 10 minutes before/i)).toBeVisible();
 
     await expect(page.getByRole("heading", { name: /Recycle bin/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Open recycle bin/i })).toBeVisible();

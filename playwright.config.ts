@@ -15,6 +15,9 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:3008",
     browserName: "chromium",
+    ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
+      ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } }
+      : {}),
   },
   projects: [
     {

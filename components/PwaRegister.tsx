@@ -10,16 +10,22 @@ export default function PwaRegister() {
   useEffect(() => {
     // 1. Register Service Worker
     if ("serviceWorker" in navigator && process.env.NODE_ENV !== "development") {
-      window.addEventListener("load", () => {
+      const registerSw = () => {
         navigator.serviceWorker
-          .register("/sw.js")
+          .register("/sw.js", { scope: "/" })
           .then((reg) => {
-            console.log("Ninaivo ServiceWorker registered:", reg.scope);
+            reg.update().catch(() => {});
           })
           .catch((err) => {
             console.warn("ServiceWorker registration failed:", err);
           });
-      });
+      };
+
+      if (document.readyState === "complete") {
+        registerSw();
+      } else {
+        window.addEventListener("load", registerSw, { once: true });
+      }
     }
 
     // 2. Capture install prompt

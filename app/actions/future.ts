@@ -15,6 +15,8 @@ export interface FutureGroupsData {
 }
 
 export async function getFutureRemindersGrouped(): Promise<FutureGroupsData> {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   const all = await db
     .select()
     .from(futureReminders)
@@ -124,10 +126,7 @@ export async function deleteFutureReminder(id: number) {
   const auth = await isUserAuthenticated();
   if (!auth) throw new Error("Unauthorized");
 
-  await db.delete(futureReminders).where(eq(futureReminders.id, id));
-
-  revalidatePath("/future");
-  revalidatePath("/today");
-  return { success: true };
+  // Hard deletes are forbidden on legacy endpoints; direct users to Upcoming Recycle bin
+  throw new Error("Legacy delete is disabled. Use the Upcoming tab to move items to Recycle bin.");
 }
 

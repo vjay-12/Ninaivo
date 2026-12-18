@@ -43,6 +43,12 @@ export default function manifest(): MetadataRoute.Manifest {
         sizes: "any",
         type: "image/svg+xml",
       },
+      {
+        src: "/icons/badge-96.png",
+        sizes: "96x96",
+        type: "image/png",
+        purpose: "monochrome",
+      },
     ],
   };
 }

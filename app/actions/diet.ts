@@ -8,6 +8,8 @@ import { revalidatePath } from "next/cache";
 import { getTodayDateString } from "@/lib/date";
 
 export async function getDailyDietItems(): Promise<Item[]> {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   return await db
     .select()
     .from(items)
@@ -107,6 +109,8 @@ export async function deleteDailyDietItem(id: number) {
 }
 
 export async function getFoodItems(): Promise<FoodItem[]> {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   return await db
     .select()
     .from(foodItems)
@@ -253,6 +257,8 @@ export async function promoteFoodToDaily(foodId: number) {
 export async function getTodayFoodLogsWithItems(): Promise<
   Array<FoodLog & { foodName: string; category: string }>
 > {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   const today = getTodayDateString();
   const rows = await db
     .select({

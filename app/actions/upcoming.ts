@@ -65,6 +65,8 @@ export async function getUpcomingItems(
   timeFilter: TimeFilter = "all",
   typeFilters: UpcomingType[] = []
 ): Promise<UpcomingGroupedData> {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   const todayStr = getTodayDateString();
   const now = new Date();
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);

@@ -4,8 +4,9 @@ import { jwtVerify } from "jose";
 
 const COOKIE_NAME = "m_routine_session";
 
-function getSecretKey(): Uint8Array {
-  const secret = process.env.SESSION_SECRET || "m_routine_fallback_secret_must_be_32_chars_long!!";
+function getSecretKey(): Uint8Array | null {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 16) return null;
   return new TextEncoder().encode(secret);
 }
 
@@ -28,12 +29,14 @@ export async function middleware(request: NextRequest) {
   let isAuthenticated = false;
 
   if (token) {
-    try {
-      const secretKey = getSecretKey();
-      const { payload } = await jwtVerify(token, secretKey);
-      isAuthenticated = payload.authenticated === true;
-    } catch {
-      isAuthenticated = false;
+    const secretKey = getSecretKey();
+    if (secretKey) {
+      try {
+        const { payload } = await jwtVerify(token, secretKey);
+        isAuthenticated = payload.authenticated === true;
+      } catch {
+        isAuthenticated = false;
+      }
     }
   }
 
@@ -67,4 +70,3 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 };
-

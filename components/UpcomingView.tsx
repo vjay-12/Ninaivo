@@ -116,6 +116,44 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isSheetOpen]);
 
+  // Auto-expand item when opened from a push notification (?expand=<uuid>)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const expandUuid = params.get("expand");
+    if (!expandUuid) return;
+
+    const allLists = [
+      data.overdue,
+      data.today,
+      data.tomorrow,
+      data.thisWeek,
+      data.later,
+      data.noDate,
+      data.done,
+    ];
+    for (const list of allLists) {
+      const found = list.find((i) => i.uuid === expandUuid);
+      if (found) {
+        setExpandedId(found.id);
+        setTimeFilter("all");
+        break;
+      }
+    }
+  }, [data]);
+
+  // Refresh list if service worker completed a notification action (Done / Snooze 1h)
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "REMINDER_ACTION_DONE") {
+        window.location.reload();
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, []);
+
   // Request browser notification permission only when user adds first timed item
   const maybeRequestNotificationPermission = async () => {
     if (typeof window !== "undefined" && "Notification" in window) {
@@ -317,17 +355,22 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
           } catch {}
         }
         if (editingItem.uuid && syncEngine) {
-          syncEngine.queueLocalWrite("upcoming_items", "update", {
-            uuid: editingItem.uuid,
-            title,
-            type,
-            dueAt: dueIso,
-            endAt: endIso,
-            hasTime: dateStr ? hasTime : false,
-            repeat: dateStr ? repeat : null,
-            notes,
-            updatedAt: nowIso,
-          });
+          syncEngine.queueLocalWrite(
+            "upcoming_items",
+            "update",
+            {
+              uuid: editingItem.uuid,
+              title,
+              type,
+              dueAt: dueIso,
+              endAt: endIso,
+              hasTime: dateStr ? hasTime : false,
+              repeat: dateStr ? repeat : null,
+              notes,
+              updatedAt: nowIso,
+            },
+            { immediate: Boolean(dateStr && hasTime) }
+          );
         }
 
         try {
@@ -409,21 +452,26 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
           } catch {}
         }
         if (syncEngine) {
-          syncEngine.queueLocalWrite("upcoming_items", "insert", {
-            uuid: itemUuid,
-            title,
-            type,
-            dueAt: dueIso,
-            endAt: endIso,
-            hasTime: dateStr ? hasTime : false,
-            repeat: dateStr ? repeat : null,
-            notes,
-            doneAt: null,
-            snoozedUntil: null,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            deletedAt: null,
-          });
+          syncEngine.queueLocalWrite(
+            "upcoming_items",
+            "insert",
+            {
+              uuid: itemUuid,
+              title,
+              type,
+              dueAt: dueIso,
+              endAt: endIso,
+              hasTime: dateStr ? hasTime : false,
+              repeat: dateStr ? repeat : null,
+              notes,
+              doneAt: null,
+              snoozedUntil: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              deletedAt: null,
+            },
+            { immediate: Boolean(dateStr && hasTime) }
+          );
         }
 
         try {
@@ -635,16 +683,21 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
       } catch {}
     }
 
-    // Queue sync write
+    // Queue sync write immediately so server schedules push at the new snoozed time
     if (item.uuid && syncEngine) {
-      syncEngine.queueLocalWrite("upcoming_items", "update", {
-        uuid: item.uuid,
-        dueAt: newDueIso,
-        endAt: newEndIso,
-        hasTime,
-        snoozedUntil: nowIso,
-        updatedAt: nowIso,
-      });
+      syncEngine.queueLocalWrite(
+        "upcoming_items",
+        "update",
+        {
+          uuid: item.uuid,
+          dueAt: newDueIso,
+          endAt: newEndIso,
+          hasTime,
+          snoozedUntil: nowIso,
+          updatedAt: nowIso,
+        },
+        { immediate: true }
+      );
     }
 
     try {

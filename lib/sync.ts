@@ -143,7 +143,8 @@ class SyncEngine {
   public async queueLocalWrite(
     table: OutboxEntry["table"],
     action: OutboxEntry["action"],
-    record: any
+    record: any,
+    options?: { immediate?: boolean }
   ) {
     if (!localDb) return;
     try {
@@ -158,6 +159,12 @@ class SyncEngine {
       this.currentStatus.pendingCount = count;
       this.updateHumanStatus();
 
+      if (options?.immediate) {
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
+        this.sync();
+        return;
+      }
+
       // Trigger 2-second debounced sync
       if (this.debounceTimer) clearTimeout(this.debounceTimer);
       this.debounceTimer = setTimeout(() => {
@@ -166,6 +173,11 @@ class SyncEngine {
     } catch (err) {
       console.error("[Sync queueLocalWrite error]:", err);
     }
+  }
+
+  public syncNow(): Promise<void> {
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    return this.sync();
   }
 
   /**

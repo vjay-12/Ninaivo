@@ -66,6 +66,8 @@ export const upcomingItems = pgTable(
     notes: text("notes"),
     doneAt: timestamp("done_at", { withTimezone: true }),
     snoozedUntil: timestamp("snoozed_until", { withTimezone: true }),
+    isTest: boolean("is_test").notNull().default(false),
+    testRunId: text("test_run_id"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -160,6 +162,39 @@ export const settings = pgTable("settings", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
 
+// Web Push subscriptions (one row per device/browser)
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id: serial("id").primaryKey(),
+  uuid: text("uuid").notNull().unique(),
+  endpoint: text("endpoint").notNull().unique(),
+  p256dh: text("p256dh").notNull(),
+  auth: text("auth").notNull(),
+  userAgent: text("user_agent"),
+  deviceLabel: text("device_label"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  failureCount: integer("failure_count").notNull().default(0),
+});
+
+// Dedup log for sent reminder push notifications
+export const reminderNotifications = pgTable(
+  "reminder_notifications",
+  {
+    id: serial("id").primaryKey(),
+    itemId: integer("item_id").references(() => upcomingItems.id, { onDelete: "cascade" }),
+    itemUuid: text("item_uuid").notNull(),
+    occurrenceAt: timestamp("occurrence_at", { withTimezone: true }).notNull(),
+    kind: text("kind").notNull().default("due"), // 'due' | 'pre10'
+    sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+    deliveredCount: integer("delivered_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    isTest: boolean("is_test").notNull().default(false),
+  },
+  (table) => ({
+    itemOccurrenceKindUnique: unique().on(table.itemUuid, table.occurrenceAt, table.kind),
+  })
+);
+
 // Food list items (freeform foods/meals)
 export const foodItems = pgTable("food_items", {
   id: serial("id").primaryKey(),
@@ -205,6 +240,8 @@ export type FoodItem = typeof foodItems.$inferSelect;
 export type NewFoodItem = typeof foodItems.$inferInsert;
 export type FoodLog = typeof foodLogs.$inferSelect;
 export type NewFoodLog = typeof foodLogs.$inferInsert;
+export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;
+export type ReminderNotificationRow = typeof reminderNotifications.$inferSelect;
 export type WeeklyTask = typeof weeklyTasks.$inferSelect;
 export type WeeklyLog = typeof weeklyLogs.$inferSelect;
 export type FutureReminder = typeof futureReminders.$inferSelect;

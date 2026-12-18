@@ -10,6 +10,7 @@ import {
   settings,
 } from "@/db/schema";
 import { isUserAuthenticated } from "@/lib/auth";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { gt, or, isNull } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +19,12 @@ export async function GET(req: Request) {
   const auth = await isUserAuthenticated();
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const { success: rateOk } = checkRateLimit(`sync-pull-${ip}`, 60, 60000);
+  if (!rateOk) {
+    return NextResponse.json({ error: "Too many sync pull requests" }, { status: 429 });
   }
 
   const url = new URL(req.url);

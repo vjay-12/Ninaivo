@@ -40,6 +40,8 @@ export interface TodayFutureReminderData {
 }
 
 export async function getTodayData(targetDate?: string) {
+  const auth = await isUserAuthenticated();
+  if (!auth) throw new Error("Unauthorized");
   const dateStr = targetDate || getTodayDateString();
 
   // 1. Fetch active habit items ordered by sort_order
@@ -99,11 +101,6 @@ export async function getTodayData(targetDate?: string) {
   const completionSet = new Set(todayCompletions.map((c) => c.itemId));
 
   for (const item of allUpcoming) {
-    // If snoozed past now, ignore
-    if (item.snoozedUntil && new Date(item.snoozedUntil).getTime() > now.getTime()) {
-      continue;
-    }
-
     // Items with no date never appear in Today's due/overdue list
     if (!item.dueAt) {
       continue;
