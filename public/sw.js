@@ -1,5 +1,7 @@
-// Ninaivo Service Worker: Offline App Shell, Audio 206 Range Caching, and Web Push Notifications
-const CACHE_NAME = "ninaivo-v4";
+// Ninaivo Service Worker: Offline App Shell, Dedicated Audio Range Cache, and Web Push Notifications
+const CACHE_NAME = "ninaivo-v5";
+const AUDIO_CACHE_NAME = "ninaivo-audio-v1";
+const AUDIO_PATH = "/audio/ninaivo-theme.mp3";
 
 const SHELL_ASSETS = [
   "/",
@@ -16,35 +18,49 @@ const SHELL_ASSETS = [
   "/icons/badge-96.png",
   "/icons/icon.svg",
   "/apple-touch-icon.png",
-  "/audio/ninaivo-theme.mp3",
 ];
 
-// 1. Install: Pre-cache app shell and audio file
+// 1. Install: Pre-cache app shell and audio file in separate versioned caches
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      for (const asset of SHELL_ASSETS) {
+    Promise.all([
+      caches.open(CACHE_NAME).then(async (cache) => {
+        for (const asset of SHELL_ASSETS) {
+          try {
+            const res = await fetch(asset, { cache: "reload" });
+            if (res.ok) {
+              await cache.put(asset, res);
+            }
+          } catch (err) {
+            console.warn("[SW] Failed to pre-cache:", asset, err);
+          }
+        }
+      }),
+      caches.open(AUDIO_CACHE_NAME).then(async (audioCache) => {
         try {
-          const res = await fetch(asset, { cache: "reload" });
-          if (res.ok) {
-            await cache.put(asset, res);
+          const existing = await audioCache.match(AUDIO_PATH);
+          if (!existing) {
+            const res = await fetch(AUDIO_PATH);
+            if (res.ok) {
+              await audioCache.put(AUDIO_PATH, res);
+            }
           }
         } catch (err) {
-          console.warn("[SW] Failed to pre-cache:", asset, err);
+          console.warn("[SW] Failed to pre-cache audio:", err);
         }
-      }
-    })
+      }),
+    ])
   );
   self.skipWaiting();
 });
 
-// 2. Activate: Clean up older cache versions and claim clients
+// 2. Activate: Clean up older shell caches while preserving the versioned audio cache
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) {
+          if (key !== CACHE_NAME && key !== AUDIO_CACHE_NAME) {
             return caches.delete(key);
           }
         })
@@ -66,20 +82,20 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
-// Helper: Handle 206 Partial Content Range requests for audio from cache
+// Helper: Serve MP3 with RFC-compliant HTTP 206 Range responses from the dedicated audio cache
 async function handleAudioRangeRequest(request) {
-  const cache = await caches.open(CACHE_NAME);
+  const audioCache = await caches.open(AUDIO_CACHE_NAME);
   const url = new URL(request.url);
-  let cachedResponse = await cache.match(url.pathname);
+  let cachedResponse = await audioCache.match(url.pathname);
   if (!cachedResponse) {
-    cachedResponse = await cache.match("/audio/ninaivo-theme.mp3");
+    cachedResponse = await audioCache.match(AUDIO_PATH);
   }
 
   if (!cachedResponse) {
     try {
       const netRes = await fetch(url.pathname);
       if (netRes.ok) {
-        await cache.put(url.pathname, netRes.clone());
+        await audioCache.put(url.pathname, netRes.clone());
         cachedResponse = netRes;
       }
     } catch {
@@ -87,18 +103,47 @@ async function handleAudioRangeRequest(request) {
     }
   }
 
-  const rangeHeader = request.headers.get("range");
-  if (!rangeHeader) {
-    return cachedResponse;
+  if (!cachedResponse) {
+    return new Response("Audio not cached offline", { status: 404 });
   }
 
   const arrayBuffer = await cachedResponse.clone().arrayBuffer();
   const total = arrayBuffer.byteLength;
-  const parts = rangeHeader.replace(/bytes=/, "").split("-");
-  const start = parseInt(parts[0], 10);
-  const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+  const rangeHeader = request.headers.get("range");
 
-  if (isNaN(start) || start >= total || end >= total) {
+  if (!rangeHeader) {
+    return new Response(arrayBuffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Content-Length": String(total),
+        "Accept-Ranges": "bytes",
+      },
+    });
+  }
+
+  const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+  if (!match) {
+    return new Response("Range Not Satisfiable", {
+      status: 416,
+      headers: { "Content-Range": `bytes */${total}` },
+    });
+  }
+
+  let start;
+  let end;
+
+  if (match[1] === "" && match[2] !== "") {
+    // Suffix range: bytes=-500
+    const suffixLength = parseInt(match[2], 10);
+    start = Math.max(0, total - suffixLength);
+    end = total - 1;
+  } else {
+    start = parseInt(match[1], 10);
+    end = match[2] === "" ? total - 1 : Math.min(parseInt(match[2], 10), total - 1);
+  }
+
+  if (isNaN(start) || isNaN(end) || start < 0 || start >= total || start > end) {
     return new Response("Range Not Satisfiable", {
       status: 416,
       headers: { "Content-Range": `bytes */${total}` },
@@ -136,7 +181,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Handle Audio requests (including Range headers)
+  // Handle Audio requests (including Range headers) from dedicated audio cache
   if (url.pathname.endsWith(".mp3") || url.pathname.includes("/audio/")) {
     event.respondWith(handleAudioRangeRequest(request));
     return;
@@ -163,14 +208,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static Assets: Next.js bundles, CSS, fonts, images
+  // Static Assets: Next.js bundles, CSS, fonts, images (Cache-first with background refresh)
   if (
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
     url.pathname.endsWith(".png") ||
     url.pathname.endsWith(".svg") ||
     url.pathname.endsWith(".css") ||
-    url.pathname.endsWith(".js")
+    url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".woff2") ||
+    url.pathname.endsWith(".woff") ||
+    url.pathname.endsWith(".webmanifest")
   ) {
     event.respondWith(
       caches.match(request).then((cached) => {

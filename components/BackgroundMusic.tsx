@@ -9,14 +9,21 @@ import React, {
   useCallback,
 } from "react";
 import { Volume2, VolumeX } from "lucide-react";
+import {
+  AUDIO_NETWORK_URL,
+  loadStoredAudioBlob,
+  cacheAudioBlobIfNeeded,
+} from "@/lib/media-cache";
 
 interface BackgroundMusicContextValue {
   isMuted: boolean;
+  audioSaved: boolean;
   toggleMute: () => void;
 }
 
 const BackgroundMusicContext = createContext<BackgroundMusicContextValue>({
   isMuted: false,
+  audioSaved: false,
   toggleMute: () => {},
 });
 
@@ -34,7 +41,12 @@ export function BackgroundMusicProvider({
   children: React.ReactNode;
 }) {
   const [isMuted, setIsMuted] = useState(false);
+  const [audioSaved, setAudioSaved] = useState(false);
+  // Start undefined so the browser never sends a redundant request for /audio/ninaivo-theme.mp3
+  // before IndexedDB returns the stored Blob URL.
+  const [audioSrc, setAudioSrc] = useState<string | undefined>(undefined);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
   const isMutedRef = useRef(false);
   const hasStartedRef = useRef(false);
   const fadeFrameRef = useRef<number | null>(null);
@@ -119,7 +131,7 @@ export function BackgroundMusicProvider({
 
   const fadeIn = useCallback(() => {
     const audio = audioRef.current;
-    if (!audio) return;
+    if (!audio || !audio.getAttribute("src")) return;
     clearMediaSession("none");
 
     if (audio.paused) {
@@ -187,6 +199,80 @@ export function BackgroundMusicProvider({
       return next;
     });
   }, [fadeIn, fadeOut]);
+
+  useEffect(() => {
+    // Load stored Blob from IndexedDB immediately if available; otherwise fetch/save when idle
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: number | null = null;
+
+    const applyBlobUrl = (blob: Blob) => {
+      if (cancelled) return;
+      const nextUrl = URL.createObjectURL(blob);
+      const prevUrl = objectUrlRef.current;
+      objectUrlRef.current = nextUrl;
+
+      const audio = audioRef.current;
+      const wasPlaying = Boolean(audio && !audio.paused);
+      const prevTime = audio?.currentTime || 0;
+
+      setAudioSrc(nextUrl);
+      setAudioSaved(true);
+
+      if (audio && wasPlaying) {
+        audio.src = nextUrl;
+        try {
+          audio.currentTime = prevTime;
+        } catch {}
+        if (!isMutedRef.current) {
+          audio.play().catch(() => {});
+        }
+      }
+
+      if (prevUrl) {
+        URL.revokeObjectURL(prevUrl);
+      }
+    };
+
+    loadStoredAudioBlob().then((storedBlob) => {
+      if (cancelled) return;
+      if (storedBlob) {
+        applyBlobUrl(storedBlob);
+        return;
+      }
+
+      // Not saved locally yet — use the SW-cached/network URL and save Blob when idle
+      setAudioSrc(AUDIO_NETWORK_URL);
+
+      const scheduleDownload = () => {
+        cacheAudioBlobIfNeeded().then((downloadedBlob) => {
+          if (downloadedBlob && !cancelled) {
+            applyBlobUrl(downloadedBlob);
+          }
+        });
+      };
+
+      if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+        idleHandle = (window as any).requestIdleCallback(scheduleDownload, { timeout: 4000 });
+      } else {
+        timeoutHandle = Number(globalThis.setTimeout(scheduleDownload, 1500));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null && "cancelIdleCallback" in window) {
+        (window as any).cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     // 1. Read stored preference
@@ -302,15 +388,18 @@ export function BackgroundMusicProvider({
   }, [fadeIn, pauseImmediately, cancelFade]);
 
   return (
-    <BackgroundMusicContext.Provider value={{ isMuted, toggleMute }}>
+    <BackgroundMusicContext.Provider value={{ isMuted, audioSaved, toggleMute }}>
       {/* Root single hidden audio element */}
       <audio
         ref={audioRef}
-        src="/audio/ninaivo-theme.mp3"
+        src={audioSrc}
         loop
         preload="metadata"
         onError={() => {
-          // Fail silently on broken or missing audio file
+          // If a blob URL ever fails, fall back silently to the network URL
+          if (audioSrc && audioSrc !== AUDIO_NETWORK_URL) {
+            setAudioSrc(AUDIO_NETWORK_URL);
+          }
         }}
         className="hidden"
         aria-hidden="true"

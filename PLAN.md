@@ -374,7 +374,17 @@ Active Neon Database: `neondb` inside Neon project `orange-shadow-20580025` in `
 - **Database No-Delete Trigger:** `trg_prevent_hard_delete` (`BEFORE DELETE`) on `items`, `daily_logs`, `upcoming_items`, `upcoming_completions`, `food_items`, and `food_logs` blocks any plain `DELETE` unless `SET LOCAL app.allow_purge = 'on'` is executed inside an explicit transaction (`permanentDeleteBinItem`, `emptyBin`, and confirmed backup `replace` mode only). Soft deletes (`UPDATE ... SET deleted_at = now()`) remain allowed everywhere.
 - **Neon PITR:** `history_retention_seconds = 21600` (6 hours).
 
-## 14. Deployment Steps (Neon + Vercel)
+## 14. Background Music Storage, Cache Versions & Offline Rules
+
+- **Audio file:** `public/audio/ninaivo-theme.mp3` (**1.34 MB** — under 3 MB, no re-encoding required).
+- **Two-layer offline storage:**
+  1. **Service worker dedicated audio cache (`ninaivo-audio-v1`):** Kept separate from the app shell cache (`ninaivo-v5`) so shell/app updates never evict the cached MP3. Serves RFC-compliant HTTP `206 Partial Content` Range requests (`Content-Range`, `Accept-Ranges: bytes`, clamped end and suffix ranges) so seeking and looping work offline.
+  2. **IndexedDB `media` store (Dexie schema v3, `lib/media-cache.ts`):** Keyed by `"ninaivo-theme"` with `version: "v1"`. Downloaded once when idle online (`requestIdleCallback` / delayed fallback, never blocking first render). On subsequent launches, `<audio>` plays directly from `URL.createObjectURL(blob)` with zero network requests. Old object URLs are revoked cleanly on replace/unmount. Bump `AUDIO_VERSION` when replacing the MP3 so devices download the new version once.
+- **Persistence & fallback:** Requests `navigator.storage.persist()` silently. Quota/private-mode errors fall back silently to `/audio/ninaivo-theme.mp3`.
+- **Playback rules (unchanged):** Single `<audio>` in root layout, loop enabled, default volume `0.4`, fade in 1.5s / fade out 0.5s, starts on first interaction if autoplay blocked, mute state persisted in `localStorage` (`ninaivo-muted`), pauses immediately on `visibilitychange` / `pagehide` / `blur`, clears Media Session metadata (no lock-screen controls).
+- **Whole-app offline & auto-sync:** Shell precaches `/`, `/login`, `/today`, `/daily`, `/upcoming`, `/diet`, `/report`, `/settings`, manifest, icons, badge, fonts (`.woff2`), JS, and CSS. No manual "Sync now" button — auto-sync runs on app start, `online`, `visibilitychange`, after local writes (immediate for timed reminders, 2s debounce otherwise), and every 60s while visible. Export backup falls back to local IndexedDB when offline. Settings displays `"Music saved for offline use"` (or `"Not saved yet"`). Logout, login, and SW cache updates never clear IndexedDB or stored music.
+
+## 15. Deployment Steps (Neon + Vercel)
 
 1. Create a Neon project and copy the **pooled** connection string.
 2. Push the code to GitHub.

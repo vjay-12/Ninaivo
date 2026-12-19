@@ -28,6 +28,9 @@ import { getRecycleBinCount } from "@/app/actions/bin";
 import RecycleBinModal from "@/components/RecycleBinModal";
 import NotificationsSection from "@/components/NotificationsSection";
 import { checkStoragePersistence, requestStoragePersistence, saveLocalSnapshot } from "@/lib/storage";
+import { getStoredAudioStatus, MEDIA_UPDATED_EVENT } from "@/lib/media-cache";
+import { localDb } from "@/lib/db-local";
+import { getBackupFilename, DEFAULT_TZ } from "@/lib/date";
 
 interface SettingsViewProps {
   initialSettings: Record<string, any>;
@@ -37,11 +40,19 @@ interface SettingsViewProps {
 export default function SettingsView({ initialSettings, initialBinCount = 0 }: SettingsViewProps) {
   const router = useRouter();
 
-  // Storage persistence state
+  // Storage persistence & offline music state
   const [isPersisted, setIsPersisted] = useState<boolean | null>(null);
+  const [musicSaved, setMusicSaved] = useState<boolean>(false);
 
   useEffect(() => {
     checkStoragePersistence().then((val) => setIsPersisted(val));
+    getStoredAudioStatus().then((st) => setMusicSaved(st.saved));
+
+    const onMediaUpdated = () => {
+      getStoredAudioStatus().then((st) => setMusicSaved(st.saved));
+    };
+    window.addEventListener(MEDIA_UPDATED_EVENT, onMediaUpdated);
+    return () => window.removeEventListener(MEDIA_UPDATED_EVENT, onMediaUpdated);
   }, []);
 
   const handleRequestPersist = async () => {
@@ -192,29 +203,95 @@ export default function SettingsView({ initialSettings, initialBinCount = 0 }: S
     setIsExporting(true);
 
     try {
-      const res = await fetch("/api/backup/export");
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || "Export failed on server");
+      let blob: Blob;
+      let filename = getBackupFilename(DEFAULT_TZ);
+      let counts = { items: 0, dailyLogs: 0, upcoming: 0 };
+      let fromOffline = false;
+
+      try {
+        const res = await fetch("/api/backup/export");
+        if (!res.ok) {
+          throw new Error("Server export unavailable");
+        }
+
+        const disposition = res.headers.get("content-disposition");
+        if (disposition && disposition.includes("filename=")) {
+          const match = disposition.match(/filename="?([^"]+)"?/);
+          if (match && match[1]) filename = match[1];
+        }
+
+        blob = await res.blob();
+        const text = await blob.text();
+        const parsed = JSON.parse(text);
+        counts = parsed.counts || {
+          items: parsed.data?.items?.length || 0,
+          dailyLogs: parsed.data?.dailyLogs?.length || 0,
+          upcoming: parsed.data?.upcoming?.length || 0,
+        };
+      } catch {
+        // Offline fallback: export directly from local IndexedDB (never include secrets)
+        if (!localDb) throw new Error("Failed to export backup.");
+        const [lItems, lLogs, lUpcoming, lCompletions, lFoodItems, lFoodLogs, lSettings] =
+          await Promise.all([
+            localDb.items.toArray(),
+            localDb.dailyLogs.toArray(),
+            localDb.upcomingItems.toArray(),
+            localDb.upcomingCompletions.toArray(),
+            localDb.foodItems.toArray(),
+            localDb.foodLogs.toArray(),
+            localDb.settings.toArray(),
+          ]);
+
+        const cleanSettings: Record<string, any> = {};
+        for (const s of lSettings) {
+          const k = String(s.key || "").toLowerCase();
+          if (
+            k.includes("pin") ||
+            k.includes("secret") ||
+            k.includes("auth") ||
+            k.includes("hash") ||
+            k.includes("token") ||
+            k.includes("password")
+          ) {
+            continue;
+          }
+          cleanSettings[s.key] = s.value;
+        }
+
+        const now = new Date();
+        const payload = {
+          app: "ninaivo",
+          version: 2,
+          exportedAt: now.toISOString(),
+          timezone: DEFAULT_TZ,
+          counts: {
+            items: lItems.length,
+            dailyLogs: lLogs.length,
+            upcoming: lUpcoming.length,
+            completions: lCompletions.length,
+            foodItems: lFoodItems.length,
+            foodLogs: lFoodLogs.length,
+            settings: Object.keys(cleanSettings).length,
+          },
+          data: {
+            items: lItems,
+            dailyLogs: lLogs,
+            upcoming: lUpcoming,
+            completions: lCompletions,
+            foodItems: lFoodItems,
+            foodLogs: lFoodLogs,
+            settings: cleanSettings,
+          },
+        };
+
+        blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+        counts = {
+          items: lItems.length,
+          dailyLogs: lLogs.length,
+          upcoming: lUpcoming.length,
+        };
+        fromOffline = true;
       }
-
-      // Extract filename from header
-      const disposition = res.headers.get("content-disposition");
-      let filename = "ninaivo-backup.json";
-      if (disposition && disposition.includes("filename=")) {
-        const match = disposition.match(/filename="?([^"]+)"?/);
-        if (match && match[1]) filename = match[1];
-      }
-
-      const blob = await res.blob();
-      const text = await blob.text();
-      const parsed = JSON.parse(text);
-
-      const counts = parsed.counts || {
-        items: parsed.data?.items?.length || 0,
-        dailyLogs: parsed.data?.dailyLogs?.length || 0,
-        upcoming: parsed.data?.upcoming?.length || 0,
-      };
 
       const file = new File([blob], filename, { type: "application/json" });
       const nowIso = new Date().toISOString();
@@ -232,7 +309,6 @@ export default function SettingsView({ initialSettings, initialBinCount = 0 }: S
         setShareBlobUrl(blobUrl);
         setIsShareModalOpen(true);
       } else {
-        // Fallback: direct browser download
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
@@ -244,7 +320,7 @@ export default function SettingsView({ initialSettings, initialBinCount = 0 }: S
       }
 
       setBackupMessage(
-        `Backup saved. ${counts.items} items, ${counts.dailyLogs} logs, ${counts.upcoming} upcoming.`
+        `Backup saved${fromOffline ? " from device" : ""}. ${counts.items} items, ${counts.dailyLogs} logs, ${counts.upcoming} upcoming.`
       );
     } catch (err: any) {
       setBackupError(err?.message || "Failed to export backup.");
@@ -629,23 +705,15 @@ export default function SettingsView({ initialSettings, initialBinCount = 0 }: S
         </div>
 
         <p className="text-xs text-[#8A92A3]">
-          Changes save immediately on your device and sync to the cloud database when online.
+          Changes save immediately on your device and sync automatically in the background when online.
         </p>
 
-        <div className="flex items-center justify-between pt-1">
-          <button
-            type="button"
-            onClick={() => syncEngine?.sync()}
-            disabled={syncStatus.state === "syncing"}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1A1C22] hover:bg-white/10 border border-white/10 text-white font-heading font-bold text-xs uppercase tracking-wider transition-colors min-h-[40px] cursor-pointer disabled:opacity-40"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 text-[#4FA3FF] ${
-                syncStatus.state === "syncing" ? "animate-spin" : ""
-              }`}
-            />
-            <span>{syncStatus.state === "syncing" ? "Syncing..." : "Sync now"}</span>
-          </button>
+        {/* Quiet offline music status */}
+        <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs">
+          <span className="text-[#8A92A3]">Background music</span>
+          <span className={musicSaved ? "text-[#4FA3FF] font-medium" : "text-[#8A92A3]"}>
+            {musicSaved ? "Music saved for offline use" : "Not saved yet"}
+          </span>
         </div>
 
         {/* Storage Persistence Status */}

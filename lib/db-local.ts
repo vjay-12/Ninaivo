@@ -106,6 +106,15 @@ export interface LocalSnapshot {
   data: any;
 }
 
+export interface LocalMediaRecord {
+  key: string;
+  version: string;
+  mimeType: string;
+  sizeBytes: number;
+  blob: Blob;
+  savedAt: string;
+}
+
 export class NinaivoLocalDb extends Dexie {
   items!: Table<LocalItem, string>;
   dailyLogs!: Table<LocalDailyLog, string>;
@@ -117,6 +126,7 @@ export class NinaivoLocalDb extends Dexie {
   syncOutbox!: Table<OutboxEntry, number>;
   syncMeta!: Table<SyncMeta, string>;
   snapshots!: Table<LocalSnapshot, number>;
+  media!: Table<LocalMediaRecord, string>;
 
   constructor() {
     super("NinaivoLocalDB");
@@ -141,6 +151,20 @@ export class NinaivoLocalDb extends Dexie {
       syncOutbox: "++id, uuid, table, action, timestamp",
       syncMeta: "key",
       snapshots: "++id, createdAt",
+    });
+
+    this.version(3).stores({
+      items: "uuid, id, type, sortOrder, active, updatedAt, deletedAt",
+      dailyLogs: "uuid, id, itemId, itemUuid, logDate, [itemUuid+logDate], updatedAt, deletedAt",
+      upcomingItems: "uuid, id, type, dueAt, doneAt, updatedAt, deletedAt",
+      upcomingCompletions: "uuid, id, itemId, itemUuid, occurrenceDate, [itemUuid+occurrenceDate], updatedAt, deletedAt",
+      foodItems: "uuid, id, category, updatedAt, deletedAt",
+      foodLogs: "uuid, id, foodId, foodUuid, logDate, [foodUuid+logDate], updatedAt, deletedAt",
+      settings: "key, uuid, updatedAt, deletedAt",
+      syncOutbox: "++id, uuid, table, action, timestamp",
+      syncMeta: "key",
+      snapshots: "++id, createdAt",
+      media: "key, version, savedAt",
     });
   }
 }
