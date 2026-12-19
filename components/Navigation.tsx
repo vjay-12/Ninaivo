@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import { logoutAction } from "@/app/actions/auth";
 import { MuteButton } from "@/components/BackgroundMusic";
-import TempNotifTestButton from "@/components/TempNotifTestButton"; // TEMP-NOTIF-TEST
 
 const navItems = [
   { href: "/today", label: "Today", icon: CalendarCheck2 },
@@ -124,7 +123,6 @@ export function DesktopSidebar() {
             <Settings className="w-5 h-5 text-[#8A92A3]" />
             <span className="text-base">Settings</span>
           </Link>
-          <TempNotifTestButton />{/* TEMP-NOTIF-TEST */}
           <MuteButton />
         </div>
       </nav>
@@ -158,7 +156,6 @@ export function MobileTopHeader() {
       </div>
 
       <div className="flex items-center gap-1">
-        <TempNotifTestButton />{/* TEMP-NOTIF-TEST */}
         <MuteButton />
         <Link
           href="/settings"

@@ -10,7 +10,6 @@ import {
   Trash2,
   Smartphone,
   RefreshCw,
-  Clock,
 } from "lucide-react";
 import { setNotify10MinBefore } from "@/app/actions/settings";
 
@@ -67,10 +66,8 @@ function formatIst(iso: string | null | undefined): string {
 }
 
 export default function NotificationsSection() {
-  const [support, setSupport] = useState({ sw: false, push: false, notif: false });
   const [permStatus, setPermStatus] = useState<PermStatus>("loading");
   const [swState, setSwState] = useState<string>("Checking");
-  const [swScope, setSwScope] = useState<string | null>(null);
   const [vapidConfigured, setVapidConfigured] = useState<boolean | null>(null);
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [devices, setDevices] = useState<SubscribedDevice[]>([]);
@@ -83,14 +80,15 @@ export default function NotificationsSection() {
   const [error, setError] = useState<string | null>(null);
 
   const loadStatus = useCallback(async () => {
-    const sw = typeof navigator !== "undefined" && "serviceWorker" in navigator;
-    const push = typeof window !== "undefined" && "PushManager" in window;
-    const notif = typeof window !== "undefined" && "Notification" in window;
-    setSupport({ sw, push, notif });
+    const supported =
+      typeof window !== "undefined" &&
+      "Notification" in window &&
+      "serviceWorker" in navigator &&
+      "PushManager" in window;
 
-    if (!sw || !push || !notif) {
+    if (!supported) {
       setPermStatus("unsupported");
-      setSwState(sw ? "Checking" : "Unsupported");
+      setSwState("Unsupported");
       return;
     }
 
@@ -100,23 +98,17 @@ export default function NotificationsSection() {
       const reg = await navigator.serviceWorker.getRegistration();
       if (!reg) {
         setSwState("Not registered");
-        setSwScope(null);
         setThisDeviceSubscribed(false);
         setThisSubHost(null);
       } else {
-        setSwScope(reg.scope);
-        if (reg.active) setSwState("Active");
-        else if (reg.installing) setSwState("Installing");
-        else if (reg.waiting) setSwState("Waiting");
-        else setSwState("Registered");
-
+        setSwState(reg.active ? "Active" : reg.waiting ? "Waiting" : "Installing");
         const sub = await reg.pushManager.getSubscription();
         setThisDeviceSubscribed(Boolean(sub));
         if (sub?.endpoint) {
           try {
             setThisSubHost(new URL(sub.endpoint).hostname);
           } catch {
-            setThisSubHost("present");
+            setThisSubHost("Present");
           }
         } else {
           setThisSubHost(null);
@@ -137,7 +129,7 @@ export default function NotificationsSection() {
         setDevices(Array.isArray(data.devices) ? data.devices : []);
       }
     } catch {
-      // Offline — keep previous server readout
+      // Offline — keep previous state
     }
   }, []);
 
@@ -145,42 +137,30 @@ export default function NotificationsSection() {
     loadStatus();
   }, [loadStatus]);
 
-  const handleReregisterSw = async () => {
-    setError(null);
-    setMessage(null);
-    setBusy(true);
-    try {
-      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-      await reg.update();
-      await navigator.serviceWorker.ready;
-      setMessage("Service worker re-registered.");
-      await loadStatus();
-    } catch (err: any) {
-      setError(err?.message || "Failed to re-register service worker.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const subscribeFresh = async (forceResubscribe: boolean) => {
+  const subscribeFlow = async (forceResubscribe: boolean) => {
     setError(null);
     setMessage(null);
     setBusy(true);
 
     try {
-      if (!support.sw || !support.push || !support.notif) {
+      if (
+        typeof window === "undefined" ||
+        !("Notification" in window) ||
+        !("serviceWorker" in navigator) ||
+        !("PushManager" in window)
+      ) {
         setPermStatus("unsupported");
         setError("Push notifications are not supported in this browser.");
         return;
       }
 
       if (!publicKey) {
-        setError("Server VAPID keys are not configured yet in Vercel.");
+        setError("Server push keys are not configured yet.");
         return;
       }
 
       const permission =
-        Notification.permission === "granted"
+        Notification.permission === "granted" && !forceResubscribe
           ? "granted"
           : await Notification.requestPermission();
       setPermStatus(permission as PermStatus);
@@ -188,7 +168,7 @@ export default function NotificationsSection() {
       if (permission !== "granted") {
         setError(
           permission === "denied"
-            ? "Notifications are blocked. Open Android site settings for this app and set Notifications to Allow."
+            ? "Notifications are blocked. Allow them in Android app or site settings, then reload."
             : "Notification permission was dismissed."
         );
         return;
@@ -229,7 +209,7 @@ export default function NotificationsSection() {
       }
 
       setThisDeviceSubscribed(true);
-      setMessage(forceResubscribe ? "Fresh subscription saved." : "Notifications enabled on this device.");
+      setMessage(forceResubscribe ? "Subscription refreshed." : "Notifications enabled.");
       await loadStatus();
     } catch (err: any) {
       setError(err?.message || "Could not enable notifications.");
@@ -238,7 +218,7 @@ export default function NotificationsSection() {
     }
   };
 
-  const handleSendTestNow = async () => {
+  const handleSendTest = async () => {
     setError(null);
     setMessage(null);
     setBusy(true);
@@ -250,36 +230,12 @@ export default function NotificationsSection() {
       }
       const s = data.summary;
       const firstStatus = s.results?.[0]?.statusCode ?? "—";
-      const firstHint = s.results?.[0]?.hint || "";
       setMessage(
-        `Sent: ${s.delivered} delivered, ${s.failed} failed${
-          s.removed ? `, ${s.removed} expired removed` : ""
-        }. Status: ${firstStatus}${firstHint ? ` (${firstHint})` : ""}.`
+        `Test sent: ${s.delivered} delivered, ${s.failed} failed (HTTP ${firstStatus}).`
       );
       await loadStatus();
     } catch (err: any) {
       setError(err?.message || "Could not send test notification.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendTestIn1Min = async () => {
-    setError(null);
-    setMessage(null);
-    setBusy(true);
-    try {
-      const res = await fetch("/api/push/test-delayed", { method: "POST" });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to schedule 1-minute test");
-      }
-      const dueStr = formatIst(data.item?.dueAt);
-      setMessage(
-        `Test reminder scheduled for ${dueStr}. Close the app and lock your phone — the scheduler will deliver it on its next run.`
-      );
-    } catch (err: any) {
-      setError(err?.message || "Could not schedule 1-minute test.");
     } finally {
       setBusy(false);
     }
@@ -325,7 +281,7 @@ export default function NotificationsSection() {
       : permStatus === "denied"
       ? "Blocked"
       : vapidConfigured === false
-      ? "Missing server keys"
+      ? "Not configured"
       : permStatus === "granted" && thisDeviceSubscribed && devices.length > 0
       ? "On"
       : "Off";
@@ -333,11 +289,17 @@ export default function NotificationsSection() {
   const statusClass =
     overallStatus === "On"
       ? "bg-[#4FA3FF]/15 text-[#4FA3FF] border border-[#4FA3FF]/30"
-      : overallStatus === "Blocked" || overallStatus === "Missing server keys"
+      : overallStatus === "Blocked" || overallStatus === "Not configured"
       ? "bg-[#E4101E]/15 text-[#E4101E] border border-[#E4101E]/30"
       : "bg-white/5 text-[#8A92A3] border border-white/10";
 
   const latestDevice = devices[0] || null;
+
+  // Quiet scheduler health check (>15 minutes stale)
+  const schedulerAgeMin = lastSchedulerRun?.at
+    ? Math.floor((Date.now() - new Date(lastSchedulerRun.at).getTime()) / 60000)
+    : null;
+  const isSchedulerStale = schedulerAgeMin === null || schedulerAgeMin > 15;
 
   return (
     <div className="p-5 sm:p-6 rounded-2xl bg-[#111216] border border-white/10 space-y-4">
@@ -358,7 +320,7 @@ export default function NotificationsSection() {
             className={`w-1.5 h-1.5 rounded-full ${
               overallStatus === "On"
                 ? "bg-[#4FA3FF]"
-                : overallStatus === "Blocked" || overallStatus === "Missing server keys"
+                : overallStatus === "Blocked" || overallStatus === "Not configured"
                 ? "bg-[#E4101E]"
                 : "bg-[#8A92A3]"
             }`}
@@ -367,21 +329,8 @@ export default function NotificationsSection() {
         </span>
       </div>
 
-      <p className="text-xs text-[#8A92A3]">
-        Timed reminders appear in your notification shade even when the app is closed. On iOS, install Ninaivo to the Home Screen first (iOS 16.4+).
-      </p>
-
-      {/* Diagnostics status panel */}
+      {/* Live status rows */}
       <div className="rounded-xl bg-[#1A1C22] border border-white/5 divide-y divide-white/5 text-xs">
-        <div className="flex items-center justify-between px-3.5 py-2.5">
-          <span className="text-[#8A92A3]">Browser support</span>
-          <span className="text-white font-medium">
-            {support.sw && support.push && support.notif
-              ? "SW · Push · Notification"
-              : `SW:${support.sw ? "Yes" : "No"} Push:${support.push ? "Yes" : "No"} Notif:${support.notif ? "Yes" : "No"}`}
-          </span>
-        </div>
-
         <div className="flex items-center justify-between px-3.5 py-2.5">
           <span className="text-[#8A92A3]">Permission</span>
           <span
@@ -397,147 +346,78 @@ export default function NotificationsSection() {
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-          <div className="min-w-0">
-            <span className="text-[#8A92A3]">Service worker</span>
-            {swScope && (
-              <span className="block text-[10px] text-[#8A92A3] truncate">Scope: {swScope}</span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className={swState === "Active" ? "text-[#4FA3FF] font-medium" : "text-white font-medium"}>
-              {swState}
-            </span>
-            <button
-              type="button"
-              onClick={handleReregisterSw}
-              disabled={busy || !support.sw}
-              className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-white font-medium cursor-pointer disabled:opacity-40"
-            >
-              Re-register
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-          <div className="min-w-0">
-            <span className="text-[#8A92A3]">Push subscription</span>
-            {thisSubHost && (
-              <span className="block text-[10px] text-[#8A92A3] truncate">{thisSubHost}</span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span
-              className={
-                thisDeviceSubscribed ? "text-[#4FA3FF] font-medium" : "text-[#FF4D5A] font-medium"
-              }
-            >
-              {thisDeviceSubscribed ? "Present" : "Missing"}
-            </span>
-            <button
-              type="button"
-              onClick={() => subscribeFresh(true)}
-              disabled={busy || permStatus === "unsupported" || vapidConfigured === false}
-              className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-white font-medium cursor-pointer disabled:opacity-40"
-            >
-              Resubscribe
-            </button>
-          </div>
-        </div>
-
         <div className="flex items-center justify-between px-3.5 py-2.5">
-          <span className="text-[#8A92A3]">Server VAPID keys</span>
-          <span
-            className={
-              vapidConfigured === true
-                ? "text-[#4FA3FF] font-medium"
-                : vapidConfigured === false
-                ? "text-[#E4101E] font-medium"
-                : "text-[#8A92A3]"
-            }
-          >
-            {vapidConfigured === null ? "Checking" : vapidConfigured ? "Configured" : "Missing"}
+          <span className="text-[#8A92A3]">Service worker</span>
+          <span className={swState === "Active" ? "text-[#4FA3FF] font-medium" : "text-white font-medium"}>
+            {swState}
           </span>
         </div>
 
         <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-          <span className="text-[#8A92A3]">Last send result</span>
+          <span className="text-[#8A92A3]">Subscription</span>
+          <span className={thisDeviceSubscribed ? "text-[#4FA3FF] font-medium truncate" : "text-[#8A92A3] font-medium"}>
+            {thisDeviceSubscribed ? thisSubHost || "Active" : "Missing"}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+          <span className="text-[#8A92A3]">Last server push</span>
           <span className="text-white font-medium text-right">
             {latestDevice?.lastAttemptAt
               ? `HTTP ${latestDevice.lastStatusCode ?? "ERR"} · ${formatIst(latestDevice.lastAttemptAt)}`
               : "None yet"}
           </span>
         </div>
-
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-          <span className="text-[#8A92A3]">Last scheduler run</span>
-          <span className="text-white font-medium text-right">
-            {lastSchedulerRun?.at ? formatIst(lastSchedulerRun.at) : "Never"}
-          </span>
-        </div>
       </div>
 
-      {vapidConfigured === false && (
-        <div className="flex items-start gap-2 p-3 rounded-xl bg-[#E4101E]/10 border border-[#E4101E]/30 text-xs text-[#FF4D5A]">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>
-            Add VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, and CRON_SECRET in Vercel environment variables, then redeploy.
-          </span>
-        </div>
+      {/* Quiet scheduler health warning (no popups) */}
+      {isSchedulerStale && vapidConfigured !== false && (
+        <p className="text-[11px] text-[#8A92A3]">
+          {schedulerAgeMin === null
+            ? "Reminders may be delayed: scheduler has not run yet."
+            : `Reminders may be delayed: scheduler last ran ${schedulerAgeMin} min ago.`}
+        </p>
       )}
 
       {permStatus === "denied" && (
         <div className="flex items-start gap-2 p-3 rounded-xl bg-[#E4101E]/10 border border-[#E4101E]/30 text-xs text-[#F3F5F8]">
           <AlertCircle className="w-4 h-4 text-[#E4101E] shrink-0 mt-0.5" />
           <span>
-            Notifications are blocked. On Android, open Chrome → Site settings → Notifications for ninaivo.vercel.app (and check the installed app info → Notifications → Allow), then reload.
+            Notifications are blocked. Allow notifications for the installed app in Android site or app settings, then reload.
           </span>
         </div>
       )}
 
-      {/* Primary action buttons */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      {/* Action buttons */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         <button
           type="button"
-          onClick={() => subscribeFresh(false)}
+          onClick={() => subscribeFlow(false)}
           disabled={busy || permStatus === "unsupported" || vapidConfigured === false}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4FA3FF] hover:bg-[#3fa0ff] text-[#08080A] text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
+          className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#4FA3FF] hover:bg-[#3fa0ff] text-[#08080A] text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
         >
           <Bell className="w-4 h-4" />
-          <span>{thisDeviceSubscribed ? "Notifications enabled" : "Enable notifications"}</span>
+          <span>Enable notifications</span>
         </button>
 
         <button
           type="button"
-          onClick={loadStatus}
-          disabled={busy}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1A1C22] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
-        >
-          <RefreshCw className={`w-4 h-4 text-[#8A92A3] ${busy ? "animate-spin" : ""}`} />
-          <span>Refresh status</span>
-        </button>
-      </div>
-
-      {/* Test notification buttons */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <button
-          type="button"
-          onClick={handleSendTestNow}
+          onClick={handleSendTest}
           disabled={busy || devices.length === 0 || vapidConfigured === false}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1A1C22] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
+          className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1A1C22] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
         >
           <Send className="w-4 h-4 text-[#4FA3FF]" />
-          <span>Send test notification now</span>
+          <span>Send test notification</span>
         </button>
 
         <button
           type="button"
-          onClick={handleSendTestIn1Min}
-          disabled={busy || devices.length === 0 || vapidConfigured === false}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1A1C22] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
+          onClick={() => subscribeFlow(true)}
+          disabled={busy || permStatus === "unsupported" || vapidConfigured === false}
+          className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1A1C22] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold min-h-[44px] transition-colors cursor-pointer disabled:opacity-40"
         >
-          <Clock className="w-4 h-4 text-[#3D7EFF]" />
-          <span>Send test in 1 minute</span>
+          <RefreshCw className={`w-4 h-4 text-[#8A92A3] ${busy ? "animate-spin" : ""}`} />
+          <span>Resubscribe</span>
         </button>
       </div>
 
@@ -607,6 +487,11 @@ export default function NotificationsSection() {
           </div>
         </div>
       )}
+
+      {/* Short help line */}
+      <p className="text-[11px] text-[#8A92A3]">
+        Allow notifications for the installed app, set battery to Unrestricted on Android, and on iOS add Ninaivo to the Home Screen (iOS 16.4+).
+      </p>
 
       {message && (
         <div className="flex items-center gap-2 p-3 rounded-xl bg-[#4FA3FF]/10 border border-[#4FA3FF]/30 text-xs text-[#4FA3FF]">
