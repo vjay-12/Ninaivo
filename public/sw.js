@@ -1,5 +1,5 @@
 // Ninaivo Service Worker: Offline App Shell, Audio 206 Range Caching, and Web Push Notifications
-const CACHE_NAME = "ninaivo-v3";
+const CACHE_NAME = "ninaivo-v4";
 
 const SHELL_ASSETS = [
   "/",
@@ -53,6 +53,18 @@ self.addEventListener("activate", (event) => {
   );
   self.clients.claim();
 });
+
+// Helper: Convert base64url VAPID public key to Uint8Array
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 // Helper: Handle 206 Partial Content Range requests for audio from cache
 async function handleAudioRangeRequest(request) {
@@ -196,12 +208,14 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("push", (event) => {
   let payload = {
     title: "Ninaivo reminder",
-    body: "You have a reminder due.",
+    body: "Reminder due",
     tag: "ninaivo-reminder",
     url: "/upcoming",
     icon: "/icons/icon-192.png",
     badge: "/icons/badge-96.png",
     kind: "due",
+    itemType: "reminder",
+    requireInteraction: false,
   };
 
   if (event.data) {
@@ -214,14 +228,18 @@ self.addEventListener("push", (event) => {
   }
 
   const isReminder = payload.kind !== "test" && (payload.itemId || payload.itemUuid);
+  const requireInteraction =
+    typeof payload.requireInteraction === "boolean"
+      ? payload.requireInteraction
+      : payload.itemType === "reminder" || payload.itemType === "meeting";
 
   const options = {
     body: payload.body,
     icon: payload.icon || "/icons/icon-192.png",
     badge: payload.badge || "/icons/badge-96.png",
     tag: payload.tag || "ninaivo-reminder",
-    renotify: true,
-    requireInteraction: payload.kind === "due",
+    renotify: false,
+    requireInteraction,
     vibrate: [150, 80, 150],
     data: {
       url: payload.url || "/upcoming",
@@ -239,7 +257,6 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(
     self.registration.showNotification(payload.title, options).then(async () => {
-      // Notify any open app window so it can suppress duplicate in-app banner
       const clientsList = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
@@ -255,7 +272,51 @@ self.addEventListener("push", (event) => {
   );
 });
 
-// 5. Notification Click & Action Buttons Handler
+// 5. Handle Subscription Rotation / Expiry
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        let applicationServerKey =
+          event.oldSubscription &&
+          event.oldSubscription.options &&
+          event.oldSubscription.options.applicationServerKey;
+
+        if (!applicationServerKey) {
+          const keyRes = await fetch("/api/push/subscribe", { credentials: "same-origin" });
+          if (keyRes.ok) {
+            const data = await keyRes.json();
+            if (data.publicKey) {
+              applicationServerKey = urlBase64ToUint8Array(data.publicKey);
+            }
+          }
+        }
+
+        if (!applicationServerKey) return;
+
+        const newSub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        });
+
+        const subJson = newSub.toJSON();
+        await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            endpoint: subJson.endpoint,
+            keys: subJson.keys,
+          }),
+        });
+      } catch (err) {
+        console.warn("[SW] pushsubscriptionchange repair failed:", err);
+      }
+    })()
+  );
+});
+
+// 6. Notification Click & Action Buttons Handler
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
 
@@ -276,7 +337,6 @@ self.addEventListener("notificationclick", (event) => {
       })
         .then(async (res) => {
           if (!res.ok) {
-            // If session expired or failed, open the app so user can act there
             await self.clients.openWindow(data.url || "/upcoming");
             return;
           }

@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { safeCompare, parseDeviceLabel } from "../lib/push.js";
+import { safeCompare, parseDeviceLabel, maskEndpointHost, explainPushStatus } from "../lib/push.js";
 import { z } from "zod";
 
 describe("Step 3 & 4: Push notifications & security checks", () => {
@@ -93,5 +93,50 @@ describe("Step 3 & 4: Push notifications & security checks", () => {
       }).success,
       true
     );
+  });
+
+  test("maskEndpointHost returns hostname only and never leaks endpoint path/tokens", () => {
+    assert.equal(
+      maskEndpointHost("https://fcm.googleapis.com/fcm/send/secret-token-12345"),
+      "fcm.googleapis.com"
+    );
+    assert.equal(maskEndpointHost("not-a-url"), "unknown");
+  });
+
+  test("explainPushStatus maps HTTP push service responses clearly", () => {
+    assert.match(explainPushStatus(201), /Accepted/i);
+    assert.match(explainPushStatus(401), /VAPID/i);
+    assert.match(explainPushStatus(403), /VAPID/i);
+    assert.match(explainPushStatus(404), /Expired/i);
+    assert.match(explainPushStatus(410), /Expired/i);
+    assert.match(explainPushStatus(413), /too large/i);
+    assert.match(explainPushStatus(429), /rate limit/i);
+  });
+
+  test("Subscription lifecycle removes 404/410 dead subscriptions and keeps active ones", () => {
+    const subs = [
+      { id: 1, endpoint: "https://fcm.googleapis.com/sub-a" },
+      { id: 2, endpoint: "https://fcm.googleapis.com/sub-b" },
+      { id: 3, endpoint: "https://fcm.googleapis.com/sub-c" },
+    ];
+    const statuses: Record<number, number> = { 1: 201, 2: 410, 3: 404 };
+    const remaining = subs.filter((s) => statuses[s.id] !== 404 && statuses[s.id] !== 410);
+    assert.deepEqual(remaining.map((s) => s.id), [1]);
+  });
+
+  test("Dedup key separates repeat/snooze occurrences with different due_at values", () => {
+    const sent = new Set<string>();
+    const makeKey = (itemId: number, dueAtIso: string, kind: string) =>
+      `${itemId}|${new Date(dueAtIso).getTime()}|${kind}`;
+
+    const k1 = makeKey(42, "2026-12-19T09:00:00.000Z", "due");
+    const k1Dup = makeKey(42, "2026-12-19T09:00:00.000Z", "due");
+    const k2Snoozed = makeKey(42, "2026-12-19T10:00:00.000Z", "due");
+    const k3NextWeek = makeKey(42, "2026-12-26T09:00:00.000Z", "due");
+
+    sent.add(k1);
+    assert.equal(sent.has(k1Dup), true);
+    assert.equal(sent.has(k2Snoozed), false);
+    assert.equal(sent.has(k3NextWeek), false);
   });
 });

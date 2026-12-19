@@ -348,16 +348,21 @@ Active Neon Database: `neondb` inside Neon project `orange-shadow-20580025` in `
 
 ## 12. Push Notifications Architecture
 
-- **Protocol:** Standard Web Push with VAPID keys (`web-push`). Server keys: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (served at runtime via authenticated `GET /api/push/subscribe`; private key never leaves the server).
-- **Service Worker (`public/sw.js`):**
-  - Handles `push` events and displays notifications with `/icons/icon-192.png`, monochrome `/icons/badge-96.png`, unique `tag` per reminder, and `Done` / `Snooze 1h` actions.
-  - Handles `notificationclick`: actions call authenticated `POST /api/push/action`; body tap opens/focuses `/upcoming?expand=<uuid>`.
+- **Protocol:** Standard Web Push with VAPID keys (`web-push`). Server keys: `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (public key served at runtime via authenticated `GET /api/push/subscribe` — no build-time `NEXT_PUBLIC_` mismatch possible; private key never leaves the server).
+- **Service Worker (`public/sw.js`, cache `ninaivo-v4`):**
+  - Served with `Cache-Control: public, max-age=0, must-revalidate` and `Service-Worker-Allowed: /`; uses `skipWaiting()` and `clients.claim()`.
+  - Handles `push` events with `/icons/icon-192.png`, monochrome `/icons/badge-96.png`, unique `tag` (`ninaivo-<id>-<occurrenceTs>-<kind>`), `renotify: false`, `requireInteraction: true` for `reminder` and `meeting` types, concise body (`"Meeting at 4:00 PM"`), and `Done` / `Snooze 1h` actions.
+  - Handles `pushsubscriptionchange` by automatically resubscribing and POSTing the new subscription to `/api/push/subscribe`.
+  - Handles `notificationclick`: actions call authenticated `POST /api/push/action` (opening the app if session expired); body tap opens/focuses `/upcoming?expand=<uuid>`.
   - Broadcasts `PUSH_RECEIVED` to open windows so `InAppReminderBanner` never duplicates an already-delivered push.
+- **Self-repair (`components/PwaRegister.tsx`):** On every app open (when online & permission `granted`), quietly verifies the browser push subscription matches the server record and resubscribes/saves if missing.
+- **Diagnostics Panel (`components/NotificationsSection.tsx` in Settings):** Live readout of browser support, permission (`granted`/`denied`/`default` + Android instructions), SW state + **Re-register**, push subscription (masked host) + **Resubscribe**, server VAPID config, last send HTTP status code & time, last scheduler run time, **Send test notification now**, **Send test in 1 minute**, optional 10-minute advance reminder toggle, and device list with **Remove**.
 - **Scheduler (`POST` / `GET /api/cron/send-reminders`):**
   - Protected by `Authorization: Bearer <CRON_SECRET>` using constant-time `crypto.timingSafeEqual`.
   - Queries timed reminders due in the last 15 min (plus optional 10-min pre-reminder when `notify_10min_before` is enabled). Skips done, deleted, no-date, and all-day items.
+  - Logs HTTP push status codes (`201`, `401/403`, `404/410`, `413`, `429`) in `push_subscriptions` and persists `last_scheduler_run` in `settings`. Never logs subscription keys or endpoints.
   - Automatically removes expired subscriptions returning HTTP 404/410.
-  - **External Trigger:** Configure **cron-job.org** (free, 1-minute resolution) to `POST https://<domain>/api/cron/send-reminders`. Fallback triggers: `.github/workflows/send-reminders.yml` (every 5 min) and `vercel.json` daily cron (`0 3 * * *`).
+  - **External Trigger:** Configure **cron-job.org** (free, 1-minute resolution; note free schedulers may still delay by ~1 min) to `POST https://ninaivo.vercel.app/api/cron/send-reminders` with `Authorization: Bearer <CRON_SECRET>`. Fallback triggers: `.github/workflows/send-reminders.yml` (every 5 min) and `vercel.json` daily cron (`0 3 * * *`).
 - **Offline Interaction:** Reminders created/edited/snoozed with a time call `syncEngine.queueLocalWrite(..., { immediate: true })` so they sync immediately instead of waiting for the 2-second debounce. True offline reminders only notify once synced to the server.
 - **iOS Note:** Web Push on iOS requires installing Ninaivo to the Home Screen on iOS 16.4+.
 

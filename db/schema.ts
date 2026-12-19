@@ -173,6 +173,8 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   deviceLabel: text("device_label"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+  lastStatusCode: integer("last_status_code"),
   failureCount: integer("failure_count").notNull().default(0),
 });
 

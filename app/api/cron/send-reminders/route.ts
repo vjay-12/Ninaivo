@@ -24,6 +24,8 @@ function authorizeCron(req: Request): boolean {
 }
 
 async function runSendReminders() {
+  const now = new Date();
+
   if (!isVapidConfigured()) {
     return NextResponse.json(
       { error: "VAPID keys are not configured" },
@@ -31,7 +33,6 @@ async function runSendReminders() {
     );
   }
 
-  const now = new Date();
   const lookbackStart = new Date(now.getTime() - DUE_LOOKBACK_MS);
 
   // Check optional "Also remind me 10 minutes before" setting
@@ -42,7 +43,7 @@ async function runSendReminders() {
     .limit(1);
   const pre10Enabled = Boolean((pre10Row?.value as any)?.enabled);
 
-  // 1. Find due timed reminders (skip done, deleted, no-date, all-day)
+  // 1. Find due timed reminders (absolute timestamptz; skip done, deleted, no-date, all-day)
   const dueItems = await db
     .select()
     .from(upcomingItems)
@@ -121,18 +122,24 @@ async function runSendReminders() {
     const body =
       kind === "pre10"
         ? `${typeLabel} in under 10 min · ${timeLabel}`
-        : item.notes?.trim()
-        ? `${timeLabel} · ${item.notes.trim().slice(0, 80)}`
-        : `${typeLabel} due at ${timeLabel}`;
+        : `${typeLabel} at ${timeLabel}`;
+
+    const occTs = new Date(item.dueAt).getTime();
+    const itemType =
+      item.type === "meeting" || item.type === "reminder" || item.type === "todo"
+        ? item.type
+        : "todo";
 
     const summary = await sendPushToAllSubscriptions({
       title: kind === "pre10" ? `Soon: ${item.title}` : item.title,
       body,
-      tag: `ninaivo-${item.uuid}-${kind}`,
+      tag: `ninaivo-${item.id}-${occTs}-${kind}`,
       url: `/upcoming?expand=${encodeURIComponent(item.uuid)}`,
       itemId: item.id,
       itemUuid: item.uuid,
+      itemType,
       kind,
+      requireInteraction: itemType === "reminder" || itemType === "meeting",
     });
 
     await db
@@ -149,16 +156,43 @@ async function runSendReminders() {
     totalRemoved += summary.removed;
   }
 
-  return NextResponse.json({
-    ok: true,
-    checkedAt: now.toISOString(),
-    pre10Enabled,
+  // Record last scheduler run in settings so Diagnostics UI proves whether cron is running
+  const runSummary = {
+    at: now.toISOString(),
     candidates: candidates.length,
     sent: processed,
     skippedDuplicate,
     delivered: totalDelivered,
     failed: totalFailed,
     removedExpired: totalRemoved,
+  };
+
+  try {
+    await db
+      .insert(settings)
+      .values({
+        key: "last_scheduler_run",
+        uuid: "setting-last-scheduler-run",
+        value: runSummary,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: settings.key,
+        set: { value: runSummary, updatedAt: now },
+      });
+  } catch (err) {
+    console.warn("[cron] failed to persist last_scheduler_run:", (err as any)?.message);
+  }
+
+  console.log(
+    `[cron] checkedAt=${now.toISOString()} candidates=${candidates.length} sent=${processed} dup=${skippedDuplicate} delivered=${totalDelivered} failed=${totalFailed} removed=${totalRemoved}`
+  );
+
+  return NextResponse.json({
+    ok: true,
+    checkedAt: now.toISOString(),
+    pre10Enabled,
+    ...runSummary,
   });
 }
 

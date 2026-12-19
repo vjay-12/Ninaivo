@@ -81,8 +81,10 @@ test.describe("Ninaivo Mobile E2E Tests", () => {
 
     await expect(page.getByRole("heading", { name: /Notifications/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Enable notifications/i })).toBeVisible();
-    await expect(page.getByRole("button", { name: /Send test notification/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Send test notification now/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Send test in 1 minute/i })).toBeVisible();
     await expect(page.getByText(/Also remind me 10 minutes before/i)).toBeVisible();
+    await expect(page.getByText(/Last scheduler run/i)).toBeVisible();
 
     await expect(page.getByRole("heading", { name: /Recycle bin/i })).toBeVisible();
     await expect(page.getByRole("button", { name: /Open recycle bin/i })).toBeVisible();

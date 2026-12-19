@@ -3,7 +3,13 @@ import { z } from "zod";
 import { db } from "@/db";
 import { pushSubscriptions, settings } from "@/db/schema";
 import { isUserAuthenticated } from "@/lib/auth";
-import { getVapidPublicKey, isVapidConfigured, parseDeviceLabel } from "@/lib/push";
+import {
+  getVapidPublicKey,
+  isVapidConfigured,
+  parseDeviceLabel,
+  maskEndpointHost,
+  explainPushStatus,
+} from "@/lib/push";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { eq, desc } from "drizzle-orm";
 
@@ -28,7 +34,7 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [devices, pre10Row] = await Promise.all([
+  const [devices, settingsRows] = await Promise.all([
     db
       .select({
         uuid: pushSubscriptions.uuid,
@@ -36,29 +42,34 @@ export async function GET() {
         deviceLabel: pushSubscriptions.deviceLabel,
         createdAt: pushSubscriptions.createdAt,
         lastSuccessAt: pushSubscriptions.lastSuccessAt,
+        lastAttemptAt: pushSubscriptions.lastAttemptAt,
+        lastStatusCode: pushSubscriptions.lastStatusCode,
         failureCount: pushSubscriptions.failureCount,
       })
       .from(pushSubscriptions)
       .orderBy(desc(pushSubscriptions.createdAt)),
-    db
-      .select()
-      .from(settings)
-      .where(eq(settings.key, "notify_10min_before"))
-      .limit(1),
+    db.select({ key: settings.key, value: settings.value }).from(settings),
   ]);
 
-  const notify10MinBefore = Boolean((pre10Row[0]?.value as any)?.enabled);
+  const settingsMap = new Map(settingsRows.map((r) => [r.key, r.value]));
+  const notify10MinBefore = Boolean((settingsMap.get("notify_10min_before") as any)?.enabled);
+  const lastSchedulerRun = (settingsMap.get("last_scheduler_run") as any) || null;
 
   return NextResponse.json({
     vapidConfigured: isVapidConfigured(),
     publicKey: getVapidPublicKey(),
     notify10MinBefore,
+    lastSchedulerRun,
     devices: devices.map((d) => ({
       uuid: d.uuid,
-      endpointHash: d.endpoint.slice(-16), // Never expose full push endpoint URL unnecessarily
+      endpointHost: maskEndpointHost(d.endpoint),
+      endpointSuffix: d.endpoint.slice(-8), // Enough to verify match without exposing full URL
       deviceLabel: d.deviceLabel || "Unknown device",
       createdAt: d.createdAt?.toISOString(),
       lastSuccessAt: d.lastSuccessAt?.toISOString() || null,
+      lastAttemptAt: d.lastAttemptAt?.toISOString() || null,
+      lastStatusCode: d.lastStatusCode ?? null,
+      lastStatusHint: d.lastStatusCode ? explainPushStatus(d.lastStatusCode) : null,
       failureCount: d.failureCount,
     })),
   });
