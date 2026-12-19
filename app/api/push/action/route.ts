@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { upcomingItems, upcomingCompletions } from "@/db/schema";
 import { isUserAuthenticated } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { scheduleExactReminderPush } from "@/lib/qstash";
 import {
   computeNextRecurrence,
   computeSnoozedDates,
@@ -124,6 +125,14 @@ export async function POST(req: Request) {
       updatedAt: now,
     })
     .where(eq(upcomingItems.id, item.id));
+
+  if (hasTime) {
+    scheduleExactReminderPush({
+      itemUuid: item.uuid,
+      dueAt: newDueAt,
+      hasTime,
+    }).catch(() => {});
+  }
 
   return NextResponse.json({
     success: true,

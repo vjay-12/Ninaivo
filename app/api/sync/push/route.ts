@@ -12,6 +12,7 @@ import {
 import { z } from "zod";
 import { isUserAuthenticated } from "@/lib/auth";
 import { checkRateLimit } from "@/lib/rate-limit";
+import { scheduleExactReminderPush } from "@/lib/qstash";
 import { eq, and, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
@@ -106,6 +107,7 @@ export async function POST(req: Request) {
   }
 
   const processedIds: number[] = [];
+  const timedRemindersToSchedule: Array<{ itemUuid: string; dueAt: Date; hasTime: boolean }> = [];
   const now = new Date();
 
   try {
@@ -257,6 +259,13 @@ export async function POST(req: Request) {
               createdAt: record.createdAt ? new Date(record.createdAt) : now,
               updatedAt: recordUpdatedAt,
               deletedAt: null,
+            });
+          }
+          if (!isDelete && !doneAtVal && dueAtVal && (record.hasTime ?? true)) {
+            timedRemindersToSchedule.push({
+              itemUuid: uuid,
+              dueAt: dueAtVal,
+              hasTime: true,
             });
           }
         } else if (table === "upcoming_completions") {
@@ -423,6 +432,11 @@ export async function POST(req: Request) {
         processedIds.push(id);
       }
     });
+
+    // Schedule optional exact-time delayed pushes AFTER transaction commit
+    for (const r of timedRemindersToSchedule) {
+      scheduleExactReminderPush(r).catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

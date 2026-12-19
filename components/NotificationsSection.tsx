@@ -295,11 +295,11 @@ export default function NotificationsSection() {
 
   const latestDevice = devices[0] || null;
 
-  // Quiet scheduler health check (>15 minutes stale)
+  // Quiet scheduler health check (>5 minutes stale)
   const schedulerAgeMin = lastSchedulerRun?.at
     ? Math.floor((Date.now() - new Date(lastSchedulerRun.at).getTime()) / 60000)
     : null;
-  const isSchedulerStale = schedulerAgeMin === null || schedulerAgeMin > 15;
+  const isSchedulerStale = schedulerAgeMin === null || schedulerAgeMin > 5;
 
   return (
     <div className="p-5 sm:p-6 rounded-2xl bg-[#111216] border border-white/10 space-y-4">
@@ -368,13 +368,30 @@ export default function NotificationsSection() {
               : "None yet"}
           </span>
         </div>
+
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+          <span className="text-[#8A92A3]">Scheduler last ran</span>
+          <span
+            className={
+              isSchedulerStale
+                ? "text-[#FF4D5A] font-medium text-right"
+                : "text-[#4FA3FF] font-medium text-right"
+            }
+          >
+            {schedulerAgeMin === null
+              ? "Never"
+              : schedulerAgeMin <= 0
+              ? "Just now"
+              : `${schedulerAgeMin} min ago`}
+          </span>
+        </div>
       </div>
 
       {/* Quiet scheduler health warning (no popups) */}
-      {isSchedulerStale && vapidConfigured !== false && (
-        <p className="text-[11px] text-[#8A92A3]">
+      {isSchedulerStale && (
+        <p className="text-[11px] text-[#FF4D5A]">
           {schedulerAgeMin === null
-            ? "Reminders may be delayed: scheduler has not run yet."
+            ? "Scheduler has not run yet. Closed-app reminders need an every-minute trigger calling /api/cron/send-reminders."
             : `Reminders may be delayed: scheduler last ran ${schedulerAgeMin} min ago.`}
         </p>
       )}

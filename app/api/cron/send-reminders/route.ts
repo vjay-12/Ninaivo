@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { db } from "@/db";
 import { upcomingItems, reminderNotifications, settings } from "@/db/schema";
 import {
@@ -11,9 +12,18 @@ import { and, isNull, isNotNull, eq, gte, lte, gt } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
-const DUE_LOOKBACK_MS = 15 * 60 * 1000; // Catch reminders due in the last 15 min
-const PRE_MIN_MS = 2 * 60 * 1000; // Avoid firing pre10 right alongside due
-const PRE_MAX_MS = 10 * 60 * 1000; // 10-minute optional lead time
+// 60-minute lookback window so delayed scheduler runs never drop a reminder.
+// Reminders older than 60 min are shown in-app as "Missed" instead of pushed late.
+const DUE_LOOKBACK_MS = 60 * 60 * 1000;
+const PRE_MIN_MS = 2 * 60 * 1000;
+const PRE_MAX_MS = 10 * 60 * 1000;
+
+const BodySchema = z
+  .object({
+    itemUuid: z.string().min(1).max(128).optional(),
+    source: z.string().max(32).optional(),
+  })
+  .optional();
 
 function authorizeCron(req: Request): boolean {
   const cronSecret = process.env.CRON_SECRET;
@@ -23,7 +33,7 @@ function authorizeCron(req: Request): boolean {
   return safeCompare(authHeader, expected);
 }
 
-async function runSendReminders() {
+async function runSendReminders(targetItemUuid?: string, source: string = "sweep") {
   const now = new Date();
 
   if (!isVapidConfigured()) {
@@ -44,36 +54,40 @@ async function runSendReminders() {
   const pre10Enabled = Boolean((pre10Row?.value as any)?.enabled);
 
   // 1. Find due timed reminders (absolute timestamptz; skip done, deleted, no-date, all-day)
+  const dueConditions = [
+    isNull(upcomingItems.deletedAt),
+    isNull(upcomingItems.doneAt),
+    isNotNull(upcomingItems.dueAt),
+    eq(upcomingItems.hasTime, true),
+    gte(upcomingItems.dueAt, lookbackStart),
+    lte(upcomingItems.dueAt, now),
+  ];
+  if (targetItemUuid) {
+    dueConditions.push(eq(upcomingItems.uuid, targetItemUuid));
+  }
+
   const dueItems = await db
     .select()
     .from(upcomingItems)
-    .where(
-      and(
-        isNull(upcomingItems.deletedAt),
-        isNull(upcomingItems.doneAt),
-        isNotNull(upcomingItems.dueAt),
-        eq(upcomingItems.hasTime, true),
-        gte(upcomingItems.dueAt, lookbackStart),
-        lte(upcomingItems.dueAt, now)
-      )
-    );
+    .where(and(...dueConditions));
 
-  // 2. Find upcoming timed reminders for optional 10-minute warning
-  const pre10Items = pre10Enabled
-    ? await db
-        .select()
-        .from(upcomingItems)
-        .where(
-          and(
-            isNull(upcomingItems.deletedAt),
-            isNull(upcomingItems.doneAt),
-            isNotNull(upcomingItems.dueAt),
-            eq(upcomingItems.hasTime, true),
-            gt(upcomingItems.dueAt, new Date(now.getTime() + PRE_MIN_MS)),
-            lte(upcomingItems.dueAt, new Date(now.getTime() + PRE_MAX_MS))
+  // 2. Find upcoming timed reminders for optional 10-minute warning (sweep only)
+  const pre10Items =
+    pre10Enabled && !targetItemUuid
+      ? await db
+          .select()
+          .from(upcomingItems)
+          .where(
+            and(
+              isNull(upcomingItems.deletedAt),
+              isNull(upcomingItems.doneAt),
+              isNotNull(upcomingItems.dueAt),
+              eq(upcomingItems.hasTime, true),
+              gt(upcomingItems.dueAt, new Date(now.getTime() + PRE_MIN_MS)),
+              lte(upcomingItems.dueAt, new Date(now.getTime() + PRE_MAX_MS))
+            )
           )
-        )
-    : [];
+      : [];
 
   const candidates: Array<{ item: (typeof dueItems)[number]; kind: "due" | "pre10" }> = [
     ...dueItems.map((item) => ({ item, kind: "due" as const })),
@@ -85,6 +99,14 @@ async function runSendReminders() {
   let totalDelivered = 0;
   let totalFailed = 0;
   let totalRemoved = 0;
+  const dispatchDetails: Array<{
+    itemId: number;
+    kind: string;
+    sentAt: string;
+    delivered: number;
+    failed: number;
+    statuses: Array<number | null>;
+  }> = [];
 
   for (const { item, kind } of candidates) {
     if (!item.dueAt) continue;
@@ -154,11 +176,22 @@ async function runSendReminders() {
     totalDelivered += summary.delivered;
     totalFailed += summary.failed;
     totalRemoved += summary.removed;
+    dispatchDetails.push({
+      itemId: item.id,
+      kind,
+      sentAt: now.toISOString(),
+      delivered: summary.delivered,
+      failed: summary.failed,
+      statuses: summary.results.map((r) => r.statusCode),
+    });
   }
 
-  // Record last scheduler run in settings so Diagnostics UI proves whether cron is running
+  // Record last scheduler run (trustworthy server-side timestamp)
   const runSummary = {
     at: now.toISOString(),
+    lastRunAt: now.toISOString(),
+    source,
+    status: "ok",
     candidates: candidates.length,
     sent: processed,
     skippedDuplicate,
@@ -185,7 +218,7 @@ async function runSendReminders() {
   }
 
   console.log(
-    `[cron] checkedAt=${now.toISOString()} candidates=${candidates.length} sent=${processed} dup=${skippedDuplicate} delivered=${totalDelivered} failed=${totalFailed} removed=${totalRemoved}`
+    `[cron] source=${source} checkedAt=${now.toISOString()} candidates=${candidates.length} sent=${processed} dup=${skippedDuplicate} delivered=${totalDelivered} failed=${totalFailed} removed=${totalRemoved}`
   );
 
   return NextResponse.json({
@@ -193,6 +226,7 @@ async function runSendReminders() {
     checkedAt: now.toISOString(),
     pre10Enabled,
     ...runSummary,
+    dispatchDetails,
   });
 }
 
@@ -200,7 +234,24 @@ export async function POST(req: Request) {
   if (!authorizeCron(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return runSendReminders();
+
+  let targetItemUuid: string | undefined;
+  let source = "sweep";
+
+  try {
+    const text = await req.text();
+    if (text) {
+      const parsed = BodySchema.safeParse(JSON.parse(text));
+      if (parsed.success && parsed.data) {
+        targetItemUuid = parsed.data.itemUuid;
+        if (parsed.data.source) source = parsed.data.source;
+      }
+    }
+  } catch {
+    // Empty or non-JSON cron body simply runs the full sweep
+  }
+
+  return runSendReminders(targetItemUuid, source);
 }
 
 // Vercel Cron invokes GET with Authorization: Bearer <CRON_SECRET>
@@ -208,5 +259,5 @@ export async function GET(req: Request) {
   if (!authorizeCron(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  return runSendReminders();
+  return runSendReminders(undefined, "vercel-daily-cron");
 }

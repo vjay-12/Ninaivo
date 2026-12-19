@@ -15,6 +15,7 @@ import {
   computeSnoozedDates,
 } from "@/lib/date";
 import { isUserAuthenticated } from "@/lib/auth";
+import { scheduleExactReminderPush } from "@/lib/qstash";
 import { revalidatePath } from "next/cache";
 
 export type UpcomingType = "meeting" | "reminder" | "todo";
@@ -333,6 +334,14 @@ export async function createUpcomingItem(data: {
     })
     .returning();
 
+  if (inserted.dueAt && inserted.hasTime) {
+    scheduleExactReminderPush({
+      itemUuid: inserted.uuid,
+      dueAt: inserted.dueAt,
+      hasTime: inserted.hasTime,
+    }).catch(() => {});
+  }
+
   revalidatePath("/upcoming");
   revalidatePath("/today");
   return { success: true, item: inserted };
@@ -353,7 +362,7 @@ export async function updateUpcomingItem(
   const auth = await isUserAuthenticated();
   if (!auth) throw new Error("Unauthorized");
 
-  await db
+  const [updated] = await db
     .update(upcomingItems)
     .set({
       ...(data.title !== undefined && { title: data.title.trim() }),
@@ -367,7 +376,16 @@ export async function updateUpcomingItem(
       ...(data.notes !== undefined && { notes: data.notes?.trim() || null }),
       updatedAt: new Date(),
     })
-    .where(eq(upcomingItems.id, id));
+    .where(eq(upcomingItems.id, id))
+    .returning();
+
+  if (updated?.dueAt && updated.hasTime && !updated.doneAt && !updated.deletedAt) {
+    scheduleExactReminderPush({
+      itemUuid: updated.uuid,
+      dueAt: updated.dueAt,
+      hasTime: updated.hasTime,
+    }).catch(() => {});
+  }
 
   revalidatePath("/upcoming");
   revalidatePath("/today");
@@ -497,6 +515,14 @@ export async function snoozeUpcomingItem(
       updatedAt: now,
     })
     .where(eq(upcomingItems.id, id));
+
+  if (hasTime) {
+    scheduleExactReminderPush({
+      itemUuid: item.uuid,
+      dueAt: newDueAt,
+      hasTime,
+    }).catch(() => {});
+  }
 
   revalidatePath("/upcoming");
   revalidatePath("/today");

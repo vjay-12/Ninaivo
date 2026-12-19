@@ -100,7 +100,9 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
 
   // Pulse overdue badge once on load
   const [pulseBadge, setPulseBadge] = useState(true);
+  const [nowMs, setNowMs] = useState<number | null>(null);
   useEffect(() => {
+    setNowMs(Date.now());
     const timer = setTimeout(() => setPulseBadge(false), 1200);
     return () => clearTimeout(timer);
   }, []);
@@ -1003,6 +1005,7 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
               title="Overdue"
               titleColor="text-[#E4101E]"
               items={filteredData.overdue}
+              nowMs={nowMs}
               expandedId={expandedId}
               pendingToggles={pendingToggles}
               onToggleExpand={(id) => setExpandedId((prev) => (prev === id ? null : id))}
@@ -1019,6 +1022,7 @@ export default function UpcomingView({ initialData }: UpcomingViewProps) {
               <SectionBlock
                 title="Today"
                 items={filteredData.today}
+                nowMs={nowMs}
                 expandedId={expandedId}
                 pendingToggles={pendingToggles}
                 onToggleExpand={(id) => setExpandedId((prev) => (prev === id ? null : id))}
@@ -1336,6 +1340,7 @@ interface SectionBlockProps {
   title: string;
   titleColor?: string;
   items: FormattedUpcomingItem[];
+  nowMs?: number | null;
   expandedId: number | null;
   pendingToggles: Record<number, boolean>;
   onToggleExpand: (id: number) => void;
@@ -1349,6 +1354,7 @@ function SectionBlock({
   title,
   titleColor = "text-[#8A92A3]",
   items,
+  nowMs = null,
   expandedId,
   pendingToggles,
   onToggleExpand,
@@ -1482,6 +1488,17 @@ function SectionBlock({
                         <span className="capitalize">{item.repeat}</span>
                       </span>
                     )}
+
+                    {/* Missed indicator (overdue timed reminder older than 60m) */}
+                    {nowMs !== null &&
+                      item.dueAt &&
+                      item.hasTime &&
+                      !item.isDone &&
+                      nowMs - new Date(item.dueAt).getTime() > 60 * 60 * 1000 && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#E4101E]/15 text-[#FF5A65] font-medium border border-[#E4101E]/30">
+                          Missed
+                        </span>
+                      )}
 
                     {/* Snoozed indicator */}
                     {(item.isSnoozed || item.snoozedUntil) && (
